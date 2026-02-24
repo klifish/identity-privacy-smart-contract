@@ -2,17 +2,16 @@
  * Zero-Knowledge Proof Module
  *
  * Handles ZKP generation and verification for identity proofs
+ * Works in both Node.js and browser environments.
  * @module zkp
  */
 
-const fs = require('fs');
-const path = require('path');
 const snarkjs = require('snarkjs');
 const { ethers } = require('ethers');
 const ffjavascript = require('ffjavascript');
 const circomlibjs = require('circomlibjs');
 const MerkleTree = require('fixed-merkle-tree').MerkleTree;
-const { pedersenHashMultipleInputs, groth16ExportSolidityCallData } = require('./utils');
+const { isBrowser, pedersenHashMultipleInputs, groth16ExportSolidityCallData } = require('./utils');
 
 const FIELD_SIZE = BigInt(
   '21888242871839275222246405745257275088548364400416034343698204186575808495617'
@@ -31,19 +30,76 @@ function hashLeftRightSync(hasher, left, right) {
 }
 
 /**
- * ZKP Client for generating and verifying proofs
+ * ZKP Client for generating and verifying proofs.
+ * Works in both Node.js and browser environments.
  */
 class ZKPClient {
   /**
    * Create a ZKPClient
    * @param {Object} config - Configuration
-   * @param {string} config.circuitsPath - Path to circuits build folder
-   * @param {number} config.merkleTreeLevel - Merkle tree depth (default: 20)
+   * @param {string} [config.circuitsPath] - Path/URL base to circuits folder
+   * @param {Object} [config.circuitFiles] - Explicit circuit file paths/URLs:
+   *   { registerWasm, registerZkey, registerVk, commitmentWasm, commitmentZkey, commitmentVk }
+   * @param {number} [config.merkleTreeLevel=20] - Merkle tree depth
    */
-  constructor(config) {
-    this.circuitsPath = config.circuitsPath || path.join(__dirname, '..', 'build', 'circuits');
+  constructor(config = {}) {
+    this.circuitFiles = config.circuitFiles || null;
     this.merkleTreeLevel = config.merkleTreeLevel || 20;
     this.hasher = null;
+
+    if (config.circuitsPath) {
+      this.circuitsPath = config.circuitsPath;
+    } else if (!this.circuitFiles) {
+      if (isBrowser) {
+        this.circuitsPath = '/circuits';
+      } else {
+        const path = require('path');
+        this.circuitsPath = path.join(__dirname, '..', 'build', 'circuits');
+      }
+    } else {
+      this.circuitsPath = null;
+    }
+  }
+
+  /**
+   * Resolve a circuit file path by name.
+   * Prefers explicit circuitFiles config, falls back to path construction.
+   * @param {string} name - One of: registerWasm, registerZkey, registerVk,
+   *   commitmentWasm, commitmentZkey, commitmentVk
+   * @returns {string} File path (Node.js) or URL (browser)
+   */
+  _getCircuitPath(name) {
+    if (this.circuitFiles && this.circuitFiles[name]) {
+      return this.circuitFiles[name];
+    }
+
+    const base = this.circuitsPath;
+    if (!base) {
+      throw new Error(`Circuit file '${name}' not configured. Provide circuitFiles or circuitsPath.`);
+    }
+
+    if (isBrowser) {
+      const map = {
+        registerWasm: `${base}/register.wasm`,
+        registerZkey: `${base}/register_final.zkey`,
+        registerVk: `${base}/register_vk.json`,
+        commitmentWasm: `${base}/commitment.wasm`,
+        commitmentZkey: `${base}/commitment_final.zkey`,
+        commitmentVk: `${base}/commitment_vk.json`,
+      };
+      return map[name];
+    } else {
+      const path = require('path');
+      const map = {
+        registerWasm: path.join(base, 'register_js', 'register.wasm'),
+        registerZkey: path.join(base, 'register_final.zkey'),
+        registerVk: path.join(base, 'register_vk.json'),
+        commitmentWasm: path.join(base, 'commitment_js', 'commitment.wasm'),
+        commitmentZkey: path.join(base, 'commitment_final.zkey'),
+        commitmentVk: path.join(base, 'commitment_vk.json'),
+      };
+      return map[name];
+    }
   }
 
   /**
@@ -61,7 +117,7 @@ class ZKPClient {
   }
 
   /**
-   * Hash two values for Merkle tree (Poseidon/MiMC style)
+   * Hash two values for Merkle tree (MiMC sponge)
    * @param {bigint|string} left
    * @param {bigint|string} right
    * @returns {Promise<string>}
@@ -73,7 +129,6 @@ class ZKPClient {
 
   /**
    * Calculate Merkle tree leaf from credentials
-   * @param {string} smartAccountAddress - Smart account address
    * @param {string} secret - User secret
    * @param {bigint} nullifier - Nullifier value
    * @returns {Promise<bigint>} - Leaf value
@@ -93,17 +148,16 @@ class ZKPClient {
   /**
    * Generate registration proof (Merkle tree membership)
    * @param {Object} params - Proof parameters
-   * @param {string} params.smartAccountAddress - Smart account address
    * @param {string} params.secret - User secret
    * @param {bigint} params.nullifier - Nullifier
    * @param {Array<bigint>} params.leaves - All leaves in the tree
-   * @returns {Promise<{proof: string, publicInputs: Array}>}
+   * @returns {Promise<{proof: string, proofComponents: Object, publicInputs: Array, root: bigint}>}
    */
   async generateRegistrationProof(params) {
     const { secret, nullifier, leaves } = params;
 
-    const wasmPath = path.join(this.circuitsPath, 'register_js', 'register.wasm');
-    const zkeyPath = path.join(this.circuitsPath, 'register_final.zkey');
+    const wasmPath = this._getCircuitPath('registerWasm');
+    const zkeyPath = this._getCircuitPath('registerZkey');
 
     const merkleProof = await this.buildMerkleProof({ secret, nullifier, leaves });
 
@@ -177,11 +231,11 @@ class ZKPClient {
    * Generate commitment proof (for data access)
    * @param {string} secret - User secret
    * @param {string} domain - Domain separator (optional)
-   * @returns {Promise<{proof: string, publicInputs: Array}>}
+   * @returns {Promise<{proof: string, proofComponents: Object, publicInputs: Array}>}
    */
   async generateCommitmentProof(secret, domain = '') {
-    const wasmPath = path.join(this.circuitsPath, 'commitment_js', 'commitment.wasm');
-    const zkeyPath = path.join(this.circuitsPath, 'commitment_final.zkey');
+    const wasmPath = this._getCircuitPath('commitmentWasm');
+    const zkeyPath = this._getCircuitPath('commitmentZkey');
 
     const encodedMessage = new TextEncoder().encode(secret + domain);
     const encodedMessageBigInt = ffjavascript.utils.leBuff2int(encodedMessage);
@@ -212,8 +266,16 @@ class ZKPClient {
    * @returns {Promise<boolean>}
    */
   async verifyProofLocally(proof, publicSignals, circuitName) {
-    const vkeyPath = path.join(this.circuitsPath, `${circuitName}_vk.json`);
-    const vkey = JSON.parse(fs.readFileSync(vkeyPath, 'utf-8'));
+    const vkeyPath = this._getCircuitPath(`${circuitName}Vk`);
+    let vkey;
+    if (isBrowser) {
+      const resp = await fetch(vkeyPath);
+      if (!resp.ok) throw new Error(`Failed to fetch verification key: ${vkeyPath}`);
+      vkey = await resp.json();
+    } else {
+      const fs = require('fs');
+      vkey = JSON.parse(fs.readFileSync(vkeyPath, 'utf-8'));
+    }
     return snarkjs.groth16.verify(vkey, publicSignals, proof);
   }
 }
@@ -239,7 +301,7 @@ function parseSecretToBigInt(secret) {
 
 /**
  * Generate registration proof (standalone function)
- * @param {Object} config - Configuration with circuitsPath
+ * @param {Object} config - Configuration with circuitsPath or circuitFiles
  * @param {Object} params - Proof parameters
  * @returns {Promise<Object>}
  */
@@ -250,7 +312,7 @@ async function generateRegistrationProof(config, params) {
 
 /**
  * Generate commitment proof (standalone function)
- * @param {Object} config - Configuration with circuitsPath
+ * @param {Object} config - Configuration with circuitsPath or circuitFiles
  * @param {string} secret - User secret
  * @param {string} domain - Domain separator
  * @returns {Promise<Object>}

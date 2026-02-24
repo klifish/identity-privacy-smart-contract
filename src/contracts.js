@@ -5,8 +5,7 @@
  * @module contracts
  */
 
-const fs = require('fs');
-const path = require('path');
+const { isBrowser } = require('./utils');
 
 /**
  * Default contract addresses for Polygon Amoy testnet
@@ -26,11 +25,17 @@ class ContractAddresses {
    * @param {Object} config.addresses - Manual addresses override
    */
   constructor(config = {}) {
-    this.deployedContractsPath =
-      config.deployedContractsPath ||
-      path.join(__dirname, '..', 'scripts', 'deploy', 'deployedContracts.json');
     this.addresses = config.addresses || {};
     this._cache = null;
+
+    if (config.deployedContractsPath) {
+      this.deployedContractsPath = config.deployedContractsPath;
+    } else if (!isBrowser) {
+      const path = require('path');
+      this.deployedContractsPath = path.join(__dirname, '..', 'scripts', 'deploy', 'deployedContracts.json');
+    } else {
+      this.deployedContractsPath = null;
+    }
   }
 
   /**
@@ -40,7 +45,13 @@ class ContractAddresses {
   _loadDeployedContracts() {
     if (this._cache) return this._cache;
 
+    if (isBrowser || !this.deployedContractsPath) {
+      this._cache = {};
+      return this._cache;
+    }
+
     try {
+      const fs = require('fs');
       if (fs.existsSync(this.deployedContractsPath)) {
         this._cache = JSON.parse(fs.readFileSync(this.deployedContractsPath, 'utf8'));
       } else {

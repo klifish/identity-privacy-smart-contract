@@ -8,6 +8,11 @@ const snarkjs = require('snarkjs');
 const circomlibjs = require('circomlibjs');
 const ffjavascript = require('ffjavascript');
 
+/**
+ * Detect browser environment (vs Node.js)
+ */
+const isBrowser = typeof window !== 'undefined' && typeof window.document !== 'undefined';
+
 let pedersenInstance;
 let babyjubInstance;
 
@@ -205,6 +210,7 @@ function createSigner(privateKey, provider) {
 }
 
 module.exports = {
+  isBrowser,
   initCrypto,
   pedersenHashMultipleInputs,
   computePedersenHash,

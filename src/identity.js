@@ -8,8 +8,7 @@
 const { ethers } = require('ethers');
 const circomlibjs = require('circomlibjs');
 const ffjavascript = require('ffjavascript');
-const path = require('path');
-const { pedersenHashMultipleInputs, computePedersenHash } = require('./utils');
+const { isBrowser, pedersenHashMultipleInputs, computePedersenHash } = require('./utils');
 const { ZKPClient } = require('./zkp');
 
 const BN254_FIELD_PRIME = BigInt(
@@ -202,7 +201,15 @@ class IdentityClient {
       maybeSecret,
       maybeNullifier
     );
-    const circuitsPath = options.circuitsPath || path.join(__dirname, '..', 'build', 'circuits');
+    let circuitsPath = options.circuitsPath;
+    if (!circuitsPath) {
+      if (isBrowser) {
+        circuitsPath = '/circuits';
+      } else {
+        const path = require('path');
+        circuitsPath = path.join(__dirname, '..', 'build', 'circuits');
+      }
+    }
 
     // Get all registered leaves
     const leaves = await this.getRegisteredLeaves();
