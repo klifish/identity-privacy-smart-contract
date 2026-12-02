@@ -130,14 +130,10 @@ async function computePedersenHash(message) {
     let babyJub = await circomlibjs.buildBabyjub();
     let F = babyJub.F;
     const hP = babyJub.unpackPoint(hashBuffer);
-    // console.log("hP[0]:", F.toObject(hP[0]));
-    // console.log("hP[1]:", F.toObject(hP[1]));
 
-    // Convert the resulting buffer to a BigInt
-    const hashBigInt = ffjavascript.utils.leBuff2int(hashBuffer);
-    // console.log("hashBigInt:", hashBigInt);
-
-    return hashBigInt;
+    // The commitment circuit outputs only the y-coordinate (out[1]). The packed buffer
+    // also carries the sign of x in its top bit, so return y instead of the raw buffer.
+    return F.toObject(hP[1]);
   } catch (error) {
     console.error("Error in computePedersenHash:", error.message);
     throw error;

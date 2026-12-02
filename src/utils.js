@@ -77,9 +77,10 @@ async function computePedersenHash(message) {
   const encodedMessage32 = new Uint8Array(32);
   encodedMessage32.set(encodedMessage);
 
-  // Compute hash
+  // pedersen.hash() returns the packed point, whose top bit carries the sign of x.
+  // The commitment circuit outputs only the y-coordinate (out[1]), so return y.
   const hashBuffer = pedersen.hash(encodedMessage32);
-  return ffjavascript.utils.leBuff2int(hashBuffer);
+  return babyjub.F.toObject(babyjub.unpackPoint(hashBuffer)[1]);
 }
 
 /**

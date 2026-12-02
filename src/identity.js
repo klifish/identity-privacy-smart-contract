@@ -302,8 +302,8 @@ async function calculateLeaf(secretOrAddress, maybeSecret, maybeNullifier) {
     maybeNullifier
   );
 
-  const secretBigInt = normalizeToUint256(parseSecretToBigInt(secret));
-  const nullifierBigInt = normalizeToUint256(BigInt(nullifier));
+  const secretBigInt = normalizeToFieldElement(parseSecretToBigInt(secret));
+  const nullifierBigInt = normalizeToFieldElement(BigInt(nullifier));
 
   const src = [secretBigInt, nullifierBigInt];
   const srcHash = await pedersenHashMultipleInputs(src);

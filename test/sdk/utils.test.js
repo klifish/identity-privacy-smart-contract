@@ -122,6 +122,26 @@ describe('Utils Module', function () {
         /Message must be a non-empty string/
       );
     });
+
+    // Regression test: the stored commitment must equal the public signal of the commitment proof.
+    // It used to return the packed point, which differs whenever the sign bit of x is set (~half of all secrets).
+    it('should equal the commitment proof public signal for random secrets', async function () {
+      const fs = require('fs');
+      const path = require('path');
+      const crypto = require('crypto');
+      const { ZKPClient } = require('../../src/zkp');
+
+      const circuitsPath = path.join(__dirname, '..', '..', 'build', 'circuits');
+      if (!fs.existsSync(path.join(circuitsPath, 'commitment_final.zkey'))) this.skip(); // build/ is not in git
+
+      const zkp = new ZKPClient({ circuitsPath });
+      // 'secret1UserData' was affected by the old bug; the random secrets cover both cases.
+      const secrets = ['secret1UserData', ...Array.from({ length: 10 }, () => crypto.randomBytes(12).toString('hex'))];
+      for (const secret of secrets) {
+        const { publicInputs } = await zkp.generateCommitmentProof(secret);
+        assert.strictEqual(await computePedersenHash(secret), BigInt(publicInputs[0]), `mismatch for "${secret}"`);
+      }
+    });
   });
 
   describe('pedersenHashMultipleInputs', function () {
