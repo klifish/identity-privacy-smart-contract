@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 
 // Amoy configuration
-const AMOY_RPC_URL = "https://polygon-amoy.g.alchemy.com/v2/VG6iwUaOlQPYcDCb3AlkyAxrAXF7UzU9";
+const AMOY_RPC_URL = process.env.API_URL;
 const PRIVATE_KEY = "15e0c4872f8cc5b022a6782baa434eefde01947d1ea3b553eae1e3eed3954b31";
 const MERKLE_TREE_LEVEL = 20;
 const ENTRY_POINT_ADDRESS = "0x0000000071727De22E5E9d8BAf0edAc6f37da032";

@@ -1,6 +1,11 @@
 /** @type import('hardhat/config').HardhatUserConfig */
 
 require('dotenv').config();
+// Build API_URL from API_KEY so rotating the key only means editing API_KEY in .env.
+// An explicit API_URL in .env (e.g. a different RPC provider) still takes precedence.
+if (!process.env.API_URL && process.env.API_KEY) {
+  process.env.API_URL = `https://polygon-amoy.g.alchemy.com/v2/${process.env.API_KEY}`;
+}
 // require("@nomiclabs/hardhat-ethers");
 require("@nomicfoundation/hardhat-ethers");
 require("@nomicfoundation/hardhat-chai-matchers");

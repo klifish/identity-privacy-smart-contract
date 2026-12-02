@@ -7,7 +7,7 @@ const wasm = path.join(__dirname, "..", "build", "circuits", "commitment_js", "c
 const zkey = path.join(__dirname, "..", "build", "circuits", "commitment_final.zkey");
 const walletsFilePath = "./simulation/wallets.json";
 
-const BUNDLER_URL = 'https://polygon-amoy.g.alchemy.com/v2/VG6iwUaOlQPYcDCb3AlkyAxrAXF7UzU9';
+const BUNDLER_URL = process.env.API_URL; // Alchemy serves the bundler API on the same URL
 const ENTRY_POINT_V07_ADDRESS = "0x0000000071727De22E5E9d8BAf0edAc6f37da032";
 
 module.exports = {

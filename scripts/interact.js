@@ -110,7 +110,7 @@ async function main() {
 
     try {
 
-        const response = await fetch('https://polygon-amoy.g.alchemy.com/v2/VG6iwUaOlQPYcDCb3AlkyAxrAXF7UzU9', options1)
+        const response = await fetch(process.env.API_URL, options1)
         // console.log("response:", response);
         const data = await response.json();
         console.log(data);
