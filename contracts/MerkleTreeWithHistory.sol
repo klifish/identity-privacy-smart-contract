@@ -31,7 +31,9 @@ contract MerkleTreeWithHistory {
         21663839004416932945382355908790599225266501822907911457504978515578255421292; // = keccak256("tornado") % FIELD_SIZE
     IHasher public immutable hasher;
 
-    uint32 public levels;
+    // Fixed at deployment: it must equal the depth of the register circuit, and zeros/filledSubtrees
+    // assume it never changes. Changing it later makes every new root unprovable or breaks _insert.
+    uint32 public immutable levels;
 
     // the following variables are made public for easier testing and debugging and
     // are not supposed to be accessed in regular code

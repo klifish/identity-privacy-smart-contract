@@ -57,9 +57,6 @@ contract MerkleRegistry is MerkleTreeWithHistory {
         return levels;
     }
 
-    function setLevels(uint32 _levels) external {
-        levels = _levels;
-    }
     // Function to verify a proof that a user is registered
     // function verifyProof(
     //     bytes32 nullifier, // Nullifier to ensure one-time proof usage

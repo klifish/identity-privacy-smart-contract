@@ -97,6 +97,15 @@ describe('Registry Smart Contract', function () {
         expect(levels).to.equal(MERKLE_TREE_LEVEL);
     })
 
+    // The depth must match the register circuit for good; a public setLevels() let anyone break registration.
+    it("Should not let anyone change the tree depth", async function () {
+        const attacker = (await ethers.getSigners())[2];
+        const setLevels = new ethers.Interface(["function setLevels(uint32)"]).encodeFunctionData("setLevels", [32]);
+
+        await expect(attacker.sendTransaction({ to: await registry.getAddress(), data: setLevels })).to.be.reverted;
+        expect(await registry.getLevels()).to.equal(MERKLE_TREE_LEVEL);
+    })
+
     it("Should check zeros", async () => {
         const zeros = await buildZeros(hasher, MERKLE_TREE_LEVEL, 0);
 
