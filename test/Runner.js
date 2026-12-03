@@ -3,9 +3,10 @@ const circomlibjs = require("circomlibjs");
 const { ethers } = require("hardhat");
 const merkleTree = require('fixed-merkle-tree');
 const { setupHasher, hashLeftRight } = require('../scripts/utilities/hasher');
+const { computePedersenHash } = require("../scripts/utils");
 const { ZKPClient, messageFromHash } = require("../src/zkp");
 const { randomNonceKey } = require("../src/userOp");
-const { CIRCUITS, EP_ARTIFACT, proofVariants, buildUserOp } = require("./testutils");
+const { CIRCUITS, EP_ARTIFACT, NO_FEES, proofVariants, buildUserOp } = require("./testutils");
 
 
 describe('Runner', function () {
@@ -23,7 +24,10 @@ describe('Runner', function () {
     let registry;
     let hasher;
     let hasherOffChain;
-    let signer;
+    let signer;          // admin: deploys everything, registers users, signs for the paymaster
+    let member;          // submits operations for the registered user
+    let counter;         // a contract members may use through the Runner
+    let paymaster;
 
     const registeredLeaves = async () => (await registry.queryFilter(registry.filters.UserRegistered()))
         .sort((a, b) => Number(a.args.index - b.args.index))
@@ -31,11 +35,36 @@ describe('Runner', function () {
     // Runner signature abi.encode(pA, pB, pC, root), made for `message`.
     const registrationProof = async (secret, nullifier, message) =>
         (await zkp.generateRegistrationProof({ secret, nullifier, leaves: await registeredLeaves(), message })).proof;
-    const runnerOp = async (to, value, nonceKey) => buildUserOp(entryPointContract, await runner.getAddress(),
-        runner.interface.encodeFunctionData("execute", [to, value, "0x"]), nonceKey);
+    const runnerOp = async (dest, value, func, overrides = {}) => buildUserOp(entryPointContract, await runner.getAddress(),
+        runner.interface.encodeFunctionData("execute", [dest, value, func]), randomNonceKey(), overrides);
+    const increment = () => counter.interface.encodeFunctionData("increment");
+
+    // VerifyingPaymaster: the admin signs the operation's hash; the paymaster pays its gas.
+    async function sponsored(op) {
+        const [validUntil, validAfter] = [0, 0];
+        const limits = ethers.concat([await paymaster.getAddress(), ethers.toBeHex(100_000, 16), ethers.toBeHex(0, 16)]);
+        const timeRange = ethers.AbiCoder.defaultAbiCoder().encode(["uint48", "uint48"], [validUntil, validAfter]);
+        const hash = await paymaster.getHash({ ...op, paymasterAndData: ethers.concat([limits, timeRange]) }, validUntil, validAfter);
+        return { ...op, paymasterAndData: ethers.concat([limits, timeRange, await signer.signMessage(ethers.getBytes(hash))]) };
+    }
+
+    // The registered user proves membership for the operation's hash; `member` pre-verifies and submits it.
+    async function preVerified(op) {
+        const userOpHash = await entryPointContract.getUserOpHash(op);
+        await (await runner.connect(member).preVerifySignature(await registrationProof(SECRET, NULLIFIER, messageFromHash(userOpHash)), userOpHash)).wait();
+        return op;
+    }
+    // handleOps does not revert when the execution fails, so check the UserOperationEvent too.
+    async function submit(op) {
+        const receipt = await (await entryPointContract.connect(member).handleOps([op], member.address)).wait();
+        const event = receipt.logs.map((log) => { try { return entryPointContract.interface.parseLog(log); } catch { return null; } })
+            .find((parsed) => parsed && parsed.name === "UserOperationEvent");
+        expect(event.args.success, "UserOperation execution succeeded").to.equal(true);
+        return receipt;
+    }
 
     before(async () => {
-        signer = (await ethers.getSigners())[0];
+        [signer, , member] = await ethers.getSigners();
         hasherOffChain = await setupHasher();
     });
 
@@ -179,29 +208,140 @@ describe('Runner', function () {
 
     });
 
-    // The full flow: proof made for the userOpHash -> preVerifySignature -> EntryPoint.handleOps -> execute.
-    it("Should run a UserOperation whose proof was made for its userOpHash", async () => {
-        await (await signer.sendTransaction({ to: await runner.getAddress(), value: ethers.parseEther("3") })).wait();
-        const recipient = ethers.Wallet.createRandom().address;
-        const op = await runnerOp(recipient, ethers.parseEther("0.1"), randomNonceKey());
-        const userOpHash = await entryPointContract.getUserOpHash(op);
-        const proof = await registrationProof(SECRET, NULLIFIER, messageFromHash(userOpHash));
+    it("Should let the admin allow a target and set up a paymaster", async () => {
+        counter = await (await ethers.getContractFactory("Counter")).deploy(0);
+        await expect(runnerFactory.allowRunnerTarget(await runner.getAddress(), await counter.getAddress(), true))
+            .to.emit(runner, "TargetAllowed").withArgs(await counter.getAddress(), true);
+        expect(await runner.isAllowedCall(await counter.getAddress(), 0)).to.equal(true);
 
-        expect(await runner.verifyProof(proof, userOpHash)).to.equal(true);
-        await (await runner.preVerifySignature(proof, userOpHash)).wait();
-        await (await runner.preVerifySignature(proof, userOpHash)).wait(); // repeating (e.g. front-running) is a no-op
-        await (await entryPointContract.handleOps([op], signer.address)).wait();
+        const PaymasterContract = await ethers.getContractFactory("@account-abstraction/contracts/samples/VerifyingPaymaster.sol:VerifyingPaymaster");
+        paymaster = await PaymasterContract.deploy(entryPoint, signer.address);
+        await (await paymaster.deposit({ value: ethers.parseEther("1") })).wait();
 
-        expect(await ethers.provider.getBalance(recipient)).to.equal(ethers.parseEther("0.1"));
+        // funds a member must not be able to touch
+        await (await signer.sendTransaction({ to: await runner.getAddress(), value: ethers.parseEther("2") })).wait();
+        await (await entryPointContract.depositTo(await runner.getAddress(), { value: ethers.parseEther("1") })).wait();
+    });
+
+    // The production path: the operator's paymaster pays, the Runner pays nothing.
+    it("Should run an allowed call sponsored by the paymaster", async () => {
+        const runnerAddress = await runner.getAddress();
+        const [balance, deposit] = [await ethers.provider.getBalance(runnerAddress), await entryPointContract.balanceOf(runnerAddress)];
+
+        await submit(await preVerified(await sponsored(await runnerOp(await counter.getAddress(), 0, increment()))));
+
+        expect(await counter.getCount()).to.equal(1n);
+        expect(await ethers.provider.getBalance(runnerAddress)).to.equal(balance);
+        expect(await entryPointContract.balanceOf(runnerAddress)).to.equal(deposit);
+    });
+
+    // Without a paymaster, an operation must set maxFeePerGas to 0: the submitter pays their own transaction.
+    it("Should run an allowed call whose submitter pays the gas", async () => {
+        const runnerAddress = await runner.getAddress();
+        const deposit = await entryPointContract.balanceOf(runnerAddress);
+
+        await submit(await preVerified(await runnerOp(await counter.getAddress(), 0, increment(), { gasFees: NO_FEES })));
+
+        expect(await counter.getCount()).to.equal(2n);
+        expect(await entryPointContract.balanceOf(runnerAddress)).to.equal(deposit);
+    });
+
+    // Every case was possible before (PoC): a member could empty the Runner or use it for anything.
+    it("Should reject operations that would move funds, pay gas from the Runner or call disallowed contracts", async () => {
+        const runnerAddress = await runner.getAddress();
+        const [balance, deposit] = [await ethers.provider.getBalance(runnerAddress), await entryPointContract.balanceOf(runnerAddress)];
+        const notAllowed = await (await ethers.getContractFactory("Counter")).deploy(0);
+        const withdrawDeposit = entryPointContract.interface.encodeFunctionData("withdrawTo", [member.address, deposit]);
+        const allowTarget = runner.interface.encodeFunctionData("setTargetAllowed", [member.address, true]);
+        const counterAddress = await counter.getAddress();
+        const drainFees = ethers.concat([ethers.toBeHex(400_000_000_000, 16), ethers.toBeHex(400_000_000_000, 16)]);
+
+        const cases = {
+            "R1: send ETH": await runnerOp(member.address, ethers.parseEther("1"), "0x", { gasFees: NO_FEES }),
+            "R1: send ETH along an allowed call": await runnerOp(counterAddress, 1n, increment(), { gasFees: NO_FEES }),
+            "R2: withdraw the EntryPoint deposit": await runnerOp(entryPoint, 0, withdrawDeposit, { gasFees: NO_FEES }),
+            "R2: call the Runner itself": await runnerOp(runnerAddress, 0, allowTarget, { gasFees: NO_FEES }),
+            "R3: let the Runner pay inflated gas": await runnerOp(counterAddress, 0, increment(), { gasFees: drainFees, preVerificationGas: 2_000_000 }),
+            "R4: call a contract that is not allowed": await runnerOp(await notAllowed.getAddress(), 0, increment(), { gasFees: NO_FEES }),
+            "callData other than execute": {
+                ...(await runnerOp(counterAddress, 0, increment(), { gasFees: NO_FEES })),
+                callData: runner.interface.encodeFunctionData("withdrawTo", [member.address, balance]),
+            },
+        };
+        for (const [name, op] of Object.entries(cases)) {
+            await preVerified(op); // the proof is fine; what the operation does is not
+            await expect(submit(op), name).to.be.revertedWithCustomError(entryPointContract, "FailedOp")
+                .withArgs(0, "AA24 signature error");
+        }
+
+        expect(await ethers.provider.getBalance(runnerAddress)).to.equal(balance);
+        expect(await entryPointContract.balanceOf(runnerAddress)).to.equal(deposit);
+        expect(await counter.getCount()).to.equal(2n);
+    });
+
+    it("Should only run execute for the EntryPoint", async () => {
+        await expect(runner.connect(member).execute(await counter.getAddress(), 0, increment()))
+            .to.be.revertedWith("account: not from EntryPoint");
+        await expect(runner.connect(signer).execute(signer.address, ethers.parseEther("1"), "0x"))
+            .to.be.revertedWith("account: not from EntryPoint");
+    });
+
+    // UserData is deployed once per user, so it is allowed by code hash. Deploying stays open:
+    // the new contract runs as itself and gets no Runner privileges.
+    it("Should deploy a UserData through the Runner and call it once its code hash is allowed", async () => {
+        const commitmentVerifier = await (await ethers.getContractFactory("CommitmentGroth16Verifier")).deploy();
+        const deployTx = await (await ethers.getContractFactory("UserData")).getDeployTransaction(
+            await commitmentVerifier.getAddress(), await computePedersenHash(SECRET + "UserData"), "first");
+        const deployGas = ethers.concat([ethers.toBeHex(1_000_000, 16), ethers.toBeHex(3_000_000, 16)]); // UserData also deploys a Commitment
+        const receipt = await submit(await preVerified(await runnerOp(ethers.ZeroAddress, 0, deployTx.data, { gasFees: NO_FEES, accountGasLimits: deployGas })));
+        const deployed = receipt.logs.map((log) => { try { return runner.interface.parseLog(log); } catch { return null; } })
+            .find((event) => event && event.name === "ContractDeployed");
+        expect(deployed, "ContractDeployed event").to.not.equal(undefined);
+        const userData = await ethers.getContractAt("UserData", deployed.args.newContract);
+
+        const updateOp = async () => {
+            const data = `update ${Date.now()}`;
+            const { proof } = await zkp.generateCommitmentProof(SECRET, { domain: "UserData", message: await userData.updateMessage(data) });
+            const updateGas = ethers.concat([ethers.toBeHex(1_000_000, 16), ethers.toBeHex(1_000_000, 16)]); // update verifies a Groth16 proof
+            return { data, op: await runnerOp(await userData.getAddress(), 0, userData.interface.encodeFunctionData("update", [data, proof]), { gasFees: NO_FEES, accountGasLimits: updateGas }) };
+        };
+
+        const before = await updateOp();
+        await preVerified(before.op);
+        await expect(submit(before.op)).to.be.revertedWithCustomError(entryPointContract, "FailedOp").withArgs(0, "AA24 signature error");
+
+        const codehash = ethers.keccak256(await ethers.provider.getCode(await userData.getAddress()));
+        await (await runnerFactory.allowRunnerCodehash(await runner.getAddress(), codehash, true)).wait();
+
+        const after = await updateOp();
+        await submit(await preVerified(after.op));
+        expect(await userData.read()).to.equal(after.data);
+    });
+
+    it("Should keep the allowlist and the Runner's funds under the admin's control", async () => {
+        const runnerAddress = await runner.getAddress();
+        await expect(runner.connect(member).setTargetAllowed(member.address, true)).to.be.revertedWith("Runner: caller is not the owner");
+        await expect(runner.connect(member).withdrawTo(member.address, 1n)).to.be.revertedWith("Runner: caller is not the owner");
+        await expect(runnerFactory.connect(member).allowRunnerTarget(runnerAddress, member.address, true)).to.be.revertedWith("Only admin can call this function");
+        await expect(runnerFactory.connect(member).withdrawDepositFromRunner(runnerAddress, 1n)).to.be.revertedWith("Only admin can call this function");
+
+        const deposit = await entryPointContract.balanceOf(runnerAddress);
+        await (await runnerFactory.withdrawDepositFromRunner(runnerAddress, deposit)).wait();
+        expect(await entryPointContract.balanceOf(runnerAddress)).to.equal(0n);
+
+        // the admin role can move to another key
+        await expect(runnerFactory.setAdmin(member.address)).to.emit(runnerFactory, "AdminChanged").withArgs(signer.address, member.address);
+        await (await runnerFactory.connect(member).setAdmin(signer.address)).wait();
+        expect(await runnerFactory.admin()).to.equal(signer.address);
     });
 
     // The rebinding attack: take a user's proof, re-encode it, and attach it to your own operation.
     it("Should not let a proof (or a re-encoded copy) authorize another UserOperation", async () => {
-        const attacker = (await ethers.getSigners())[2];
-        const usersOp = await runnerOp(ethers.Wallet.createRandom().address, ethers.parseEther("0.1"), randomNonceKey());
+        const attacker = (await ethers.getSigners())[3];
+        const usersOp = await runnerOp(await counter.getAddress(), 0, increment(), { gasFees: NO_FEES });
         const proof = await registrationProof(SECRET, NULLIFIER, messageFromHash(await entryPointContract.getUserOpHash(usersOp)));
 
-        const attackersOp = await runnerOp(attacker.address, ethers.parseEther("1"), randomNonceKey());
+        const attackersOp = await runnerOp(await counter.getAddress(), 0, increment(), { gasFees: NO_FEES });
         const attackersHash = await entryPointContract.getUserOpHash(attackersOp);
         const copies = { "as is": proof, ...(await proofVariants(proof, "register")) };
         for (const [name, copy] of Object.entries(copies)) {
@@ -214,9 +354,9 @@ describe('Runner', function () {
     // With one nonce sequence, the first operation to land would invalidate the other's nonce and proof.
     it("Should run operations that two users prepared at the same time (random nonce keys)", async () => {
         await (await registry.registerUser(await zkp.calculateLeaf("second user", 1n))).wait();
-        const [recipientA, recipientB] = [ethers.Wallet.createRandom().address, ethers.Wallet.createRandom().address];
-        const opA = await runnerOp(recipientA, ethers.parseEther("0.2"), randomNonceKey());
-        const opB = await runnerOp(recipientB, ethers.parseEther("0.3"), randomNonceKey());
+        const countBefore = await counter.getCount();
+        const opA = await runnerOp(await counter.getAddress(), 0, increment(), { gasFees: NO_FEES });
+        const opB = await runnerOp(await counter.getAddress(), 0, increment(), { gasFees: NO_FEES });
         const hashA = await entryPointContract.getUserOpHash(opA);
         const hashB = await entryPointContract.getUserOpHash(opB);
 
@@ -224,7 +364,6 @@ describe('Runner', function () {
         await (await runner.preVerifySignature(await registrationProof("second user", 1n, messageFromHash(hashB)), hashB)).wait();
         await (await entryPointContract.handleOps([opA, opB], signer.address)).wait();
 
-        expect(await ethers.provider.getBalance(recipientA)).to.equal(ethers.parseEther("0.2"));
-        expect(await ethers.provider.getBalance(recipientB)).to.equal(ethers.parseEther("0.3"));
+        expect(await counter.getCount()).to.equal(countBefore + 2n);
     });
 });

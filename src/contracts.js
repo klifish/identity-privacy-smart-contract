@@ -233,6 +233,10 @@ const ABIs = {
     'function preVerifySignature(bytes calldata signature, bytes32 userOpHash) external',
     'function verifyProof(bytes calldata signature, bytes32 userOpHash) external view returns (bool)',
     'function verifiedOps(bytes32 userOpHash) external view returns (bool)',
+    // Whether members may make the Runner call `dest` with `value` (check before signing for the paymaster)
+    'function isAllowedCall(address dest, uint256 value) external view returns (bool)',
+    'function allowedTargets(address target) external view returns (bool)',
+    'function allowedCodehashes(bytes32 codehash) external view returns (bool)',
     'event ContractDeployed(address indexed contractAddress)',
   ],
 

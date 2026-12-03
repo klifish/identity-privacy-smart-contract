@@ -64,7 +64,8 @@ async function proofVariants(bytes, circuit) {
 }
 
 // A v0.7 PackedUserOperation without paymaster: the account pays the prefund from its balance.
-async function buildUserOp(entryPoint, sender, callData, nonceKey = 0n) {
+// `overrides` replaces fields, e.g. { gasFees: NO_FEES } or a paymasterAndData.
+async function buildUserOp(entryPoint, sender, callData, nonceKey = 0n, overrides = {}) {
     return {
         sender,
         nonce: await entryPoint.getNonce(sender, nonceKey),
@@ -75,7 +76,11 @@ async function buildUserOp(entryPoint, sender, callData, nonceKey = 0n) {
         gasFees: ethers.concat([ethers.toBeHex(1_000_000_000, 16), ethers.toBeHex(10_000_000_000, 16)]),
         paymasterAndData: "0x",
         signature: "0x",
+        ...overrides,
     };
 }
 
-module.exports = { CIRCUITS, EP_ARTIFACT, proofVariants, buildUserOp };
+// maxPriorityFeePerGas = maxFeePerGas = 0: the account pays nothing, the submitter pays their own transaction.
+const NO_FEES = ethers.ZeroHash;
+
+module.exports = { CIRCUITS, EP_ARTIFACT, NO_FEES, proofVariants, buildUserOp };

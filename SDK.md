@@ -223,6 +223,16 @@ main().catch(console.error);
 
 ### 经 Runner 发送 UserOperation
 
+Runner 是所有注册成员共用的账户，只做这些事，不合规的 UserOp 在验证阶段就会被拒绝（`AA24 signature error`）：
+
+- 只调用 `execute`，并且 `value` 必须为 0：Runner 不往外转 ETH。
+- 不调用 EntryPoint，也不调用 Runner 自己。
+- Runner 不付 gas：UserOp 要么带 paymaster，要么把 `maxFeePerGas` 设为 0（提交者自己付交易费）。
+- 只调用白名单里的合约：固定合约按地址，每个用户一份的合约（如 UserData）按代码哈希，由运营方通过 RunnerFactory 维护（`allowRunnerTarget`、`allowRunnerCodehash`）。部署合约（`dest` 为零地址）不受限制。
+- 给 paymaster 签名前，可以先用 `runner.isAllowedCall(dest, value)` 检查。
+
+经 Runner 调用的合约，`msg.sender` 对所有成员都是 Runner，所以区分用户的授权要用证明（像 UserData 那样），不能用 `msg.sender`。
+
 证明要绑定 userOpHash，所以必须等 UserOp 的其他字段（包括 paymaster 数据）都定下来之后再生成。userOpHash 不包含 `signature` 字段，所以没有循环依赖。
 
 ```javascript
