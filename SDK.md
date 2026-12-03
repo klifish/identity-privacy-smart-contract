@@ -54,7 +54,6 @@ console.log('Smart Account:', result.address);
 
 // 注册用户到 Merkle 树（只有注册表的 owner，即部署它的运营方账户，才能注册）
 const registerResult = await identityClient.registerUser(
-  result.address,
   'my-secret',
   0n // nullifier
 );
@@ -67,7 +66,7 @@ const leaves = await identityClient.getRegisteredLeaves();
 ### 2. UserOp 模块 - EIP-4337 操作
 
 ```javascript
-const { UserOpClient, getCallData, getDefaultUserOp } = require('identity-privacy-sdk/userOp');
+const { UserOpClient, getCallData, getDefaultUserOp, randomNonceKey } = require('identity-privacy-sdk/userOp');
 
 // 创建客户端
 const userOpClient = new UserOpClient({
@@ -89,7 +88,8 @@ const callData = getCallData(
 userOp.callData = callData;
 
 // 填充并估算 gas
-const filledUserOp = await userOpClient.fillUserOp(userOp);
+// 发给共享的 Runner 时用随机 nonce key：所有人共用一个 nonce 序列会互相顶掉
+const filledUserOp = await userOpClient.fillUserOp(userOp, { nonceKey: randomNonceKey() });
 
 // 计算 hash
 const hash = userOpClient.getUserOpHash(filledUserOp);
@@ -103,8 +103,17 @@ const txHash = await userOpClient.waitForUserOperation(result.result);
 
 ### 3. ZKP 模块 - 零知识证明
 
+每个证明都绑定一条消息 `message`，只能授权这条消息对应的那一个操作。消息由合约根据实际操作算出，换一个操作（哪怕只改了证明的字节）证明就无效：
+
+| 证明用来 | message |
+| --- | --- |
+| 通过 Runner 或 MyAccount 执行 UserOperation | `messageFromHash(userOpHash)` |
+| 轮换 MyAccount 的 commitment | `await myAccount.rotationMessage(newCommitment)` |
+| ERC-1271 签名（`isValidSignature`） | `await myAccount.signatureMessage(hash)` |
+| 更新 UserData | `await userData.updateMessage(newData)` |
+
 ```javascript
-const { ZKPClient } = require('identity-privacy-sdk/zkp');
+const { ZKPClient, messageFromHash } = require('identity-privacy-sdk/zkp');
 
 // 创建客户端
 const zkpClient = new ZKPClient({
@@ -112,19 +121,22 @@ const zkpClient = new ZKPClient({
   merkleTreeLevel: 20,
 });
 
-// 生成注册证明 (Merkle 树成员资格证明)
+// 生成注册证明 (Merkle 树成员资格证明)，用于让 Runner 执行这个 UserOperation
 const proof = await zkpClient.generateRegistrationProof({
-  smartAccountAddress: '0x...',
   secret: 'my-secret',
   nullifier: 0n,
   leaves: [leaf1, leaf2, leaf3], // 所有已注册的叶子
+  message: messageFromHash(userOpHash),
 });
 
-console.log('Serialized proof:', proof.proof);
+console.log('Runner signature:', proof.proof); // abi.encode(pA, pB, pC, root)
 console.log('Merkle root:', proof.root);
 
-// 生成承诺证明 (用于数据访问)
-const commitmentProof = await zkpClient.generateCommitmentProof('my-secret', 'UserData');
+// 生成承诺证明，例如更新 UserData 的数据
+const commitmentProof = await zkpClient.generateCommitmentProof('my-secret', {
+  domain: 'UserData',
+  message: await userData.updateMessage(newData),
+});
 ```
 
 ### 4. Contracts 模块 - 合约地址管理
@@ -166,7 +178,7 @@ const {
 const hash = await computePedersenHash('my-secret');
 
 // 多输入哈希
-const multiHash = await pedersenHashMultipleInputs([address, secret, nullifier]);
+const multiHash = await pedersenHashMultipleInputs([secret, nullifier]);
 
 // 创建 provider 和 signer
 const provider = createProvider('https://...');
@@ -198,38 +210,26 @@ async function main() {
   const { address, deployed } = await identityClient.createSmartAccount(secret);
   console.log(`Smart account: ${address} (deployed: ${deployed})`);
 
-  // 3. 注册到 Merkle 树
+  // 3. 注册到 Merkle 树（只有注册表的 owner 能注册）
   const nullifier = 0n;
-  const { leaf, alreadyRegistered } = await identityClient.registerUser(address, secret, nullifier);
+  const { leaf, alreadyRegistered } = await identityClient.registerUser(secret, nullifier);
   console.log(`Registered with leaf: ${leaf}`);
 
-  // 4. 获取所有叶子用于生成证明
-  const leaves = await identityClient.getRegisteredLeaves();
-
-  // 5. 生成零知识证明
-  const zkpClient = new sdk.zkp.ZKPClient({
-    circuitsPath: './build/circuits',
-  });
-
-  const proof = await zkpClient.generateRegistrationProof({
-    smartAccountAddress: address,
-    secret,
-    nullifier,
-    leaves,
-  });
-
-  console.log('Proof generated:', proof.proof.slice(0, 50) + '...');
+  // 4. 之后每个经 Runner 执行的操作都要一份为它的 userOpHash 生成的证明，见下一节
 }
 
 main().catch(console.error);
 ```
 
-### 发送 UserOperation
+### 经 Runner 发送 UserOperation
+
+证明要绑定 userOpHash，所以必须等 UserOp 的其他字段（包括 paymaster 数据）都定下来之后再生成。userOpHash 不包含 `signature` 字段，所以没有循环依赖。
 
 ```javascript
 const sdk = require('identity-privacy-sdk');
+const { ethers } = require('ethers');
 
-async function sendUserOp() {
+async function sendUserOp(signer, identityClient, secret, nullifier) {
   const userOpClient = new sdk.userOp.UserOpClient({
     rpcUrl: process.env.API_URL,
     bundlerUrl: process.env.BUNDLER_URL,
@@ -237,21 +237,31 @@ async function sendUserOp() {
     chainId: 80002,
   });
 
-  // 创建 UserOp
-  const userOp = sdk.userOp.getDefaultUserOp(senderAddress, paymasterAddress);
-
-  // 设置调用数据 (例如: 调用合约的 increment 函数)
+  // 1. 组装 UserOp (例如: 调用合约的 increment 函数)
+  const userOp = sdk.userOp.getDefaultUserOp(runnerAddress, paymasterAddress);
   const iface = new ethers.Interface(['function increment()']);
-  const funcData = iface.encodeFunctionData('increment');
-  userOp.callData = sdk.userOp.getCallData(counterAddress, 0, funcData);
+  userOp.callData = sdk.userOp.getCallData(counterAddress, 0, iface.encodeFunctionData('increment'));
 
-  // 设置签名 (ZKP proof)
-  userOp.signature = zkProof;
+  // 2. 填充 nonce 和 gas；Runner 是共享账户，每次用新的随机 nonce key
+  const filledOp = await userOpClient.fillUserOp(userOp, { nonceKey: sdk.userOp.randomNonceKey() });
+  // （如果用 VerifyingPaymaster，在这里加上 paymaster 签名）
 
-  // 填充 gas 参数
-  const filledOp = await userOpClient.fillUserOp(userOp);
+  // 3. 为这个 userOpHash 生成注册证明
+  const userOpHash = userOpClient.getUserOpHash(filledOp);
+  const zkpClient = new sdk.zkp.ZKPClient({ circuitsPath: './build/circuits' });
+  const { proof } = await zkpClient.generateRegistrationProof({
+    secret,
+    nullifier,
+    leaves: await identityClient.getRegisteredLeaves(),
+    message: sdk.zkp.messageFromHash(userOpHash),
+  });
 
-  // 发送
+  // 4. 预验证：谁提交都行，但它只对这一个 userOpHash 有效
+  const runner = new ethers.Contract(runnerAddress, sdk.contracts.ABIs.Runner, signer);
+  await (await runner.preVerifySignature(proof, userOpHash)).wait();
+
+  // 5. 发送（验证阶段只查预验证记录，signature 字段可以带上证明，也可以留空）
+  filledOp.signature = proof;
   const result = await userOpClient.sendUserOperation(filledOp);
   console.log('UserOp hash:', result.result);
 

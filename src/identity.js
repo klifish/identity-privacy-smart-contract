@@ -79,9 +79,10 @@ class IdentityClient {
     const src = [secretBigInt, nullifierBigInt];
     const srcHash = await pedersenHashMultipleInputs(src);
 
+    // The register circuit uses the x coordinate of the Pedersen point as the leaf.
     const babyjub = await circomlibjs.buildBabyjub();
     const hP = babyjub.unpackPoint(srcHash);
-    const leaf = babyjub.F.toObject(hP[1]);
+    const leaf = babyjub.F.toObject(hP[0]);
 
     return leaf;
   }
@@ -190,19 +191,20 @@ class IdentityClient {
   }
 
   /**
-   * Generate a zero-knowledge proof that the user is registered
+   * Generate a zero-knowledge proof that the user is registered, bound to a message
+   * Called as (secret, nullifier, options); the legacy (address, secret, nullifier, options) form,
+   * from when the leaf included the account address, is still accepted.
    * @param {string} secret - User secret
    * @param {bigint} nullifier - Nullifier value
    * @param {Object} options - Options
-   * @param {string} options.circuitsPath - Path to circuits build folder
-   * @returns {Promise<{proof: Object, root: bigint, nullifierHash: string}>}
+   * @param {string|bigint} options.message - What the proof authorizes (for a Runner UserOperation,
+   *   its userOpHash)
+   * @param {string} [options.circuitsPath] - Path to circuits build folder
+   * @returns {Promise<{proof: Object, serializedProof: string, root: bigint, publicInputs: Array}>}
    */
-  async proveRegistration(secretOrAddress, maybeSecret, maybeNullifier, options = {}) {
-    const { secret, nullifier } = resolveSecretAndNullifier(
-      secretOrAddress,
-      maybeSecret,
-      maybeNullifier
-    );
+  async proveRegistration(...args) {
+    const legacy = args.length >= 3 && (typeof args[2] !== 'object' || args[2] === null);
+    const [secret, nullifier, options = {}] = legacy ? args.slice(1) : args;
     let circuitsPath = options.circuitsPath;
     if (!circuitsPath) {
       if (isBrowser) {
@@ -222,6 +224,7 @@ class IdentityClient {
       secret,
       nullifier,
       leaves,
+      message: options.message,
     });
 
     return {
@@ -246,7 +249,7 @@ class IdentityClient {
    * Complete workflow: generate proof and verify on-chain
    * @param {string} secret - User secret
    * @param {bigint} nullifier - Nullifier value
-   * @param {Object} options - Options
+   * @param {Object} options - Options, including the required `message` (see proveRegistration)
    * @returns {Promise<{isValid: boolean, proof: Object, root: bigint}>}
    */
   async proveAndVerifyRegistration(secret, nullifier, options = {}) {
@@ -310,27 +313,22 @@ async function calculateLeaf(secretOrAddress, maybeSecret, maybeNullifier) {
   const src = [secretBigInt, nullifierBigInt];
   const srcHash = await pedersenHashMultipleInputs(src);
 
+  // The register circuit uses the x coordinate of the Pedersen point as the leaf.
   const babyjub = await circomlibjs.buildBabyjub();
   const hP = babyjub.unpackPoint(srcHash);
-  return babyjub.F.toObject(hP[1]);
+  return babyjub.F.toObject(hP[0]);
 }
 
 /**
  * Prove registration (standalone function)
  * @param {Object} config - Configuration
- * @param {string} secret - User secret
- * @param {bigint} nullifier - Nullifier
- * @param {Object} options - Options
+ * @param {...*} args - (secret, nullifier, options) as for IdentityClient.proveRegistration;
+ *   options.message is required
  * @returns {Promise<Object>}
  */
-async function proveRegistration(config, secretOrAddress, maybeSecret, maybeNullifier, options = {}) {
+async function proveRegistration(config, ...args) {
   const client = new IdentityClient(config);
-  const { secret, nullifier } = resolveSecretAndNullifier(
-    secretOrAddress,
-    maybeSecret,
-    maybeNullifier
-  );
-  return client.proveRegistration(secret, nullifier, options);
+  return client.proveRegistration(...args);
 }
 
 /**

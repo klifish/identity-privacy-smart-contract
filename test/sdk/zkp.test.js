@@ -7,7 +7,7 @@ const path = require('path');
 const snarkjs = require('snarkjs');
 const ffjavascript = require('ffjavascript');
 
-const { ZKPClient } = require('../../src/zkp');
+const { ZKPClient, messageFromHash } = require('../../src/zkp');
 
 const FIELD_SIZE = BigInt(
   '21888242871839275222246405745257275088548364400416034343698204186575808495617'
@@ -47,13 +47,10 @@ describe('ZKP Module - Integration Tests', function () {
 
     const merkleProof = await client.buildMerkleProof({ secret, nullifier, leaves });
 
+    const message = messageFromHash('0x' + 'ab'.repeat(32)); // e.g. a userOpHash
     const input = {
       root: merkleProof.pathRoot,
-      nullifierHash: '987654321',
-      recipient: '100',
-      relayer: '50',
-      fee: '10',
-      refund: '5',
+      message,
       nullifier: normalizeToFieldElement(BigInt(nullifier)),
       secret: normalizeToFieldElement(parseSecretToBigInt(secret)),
       pathElements: merkleProof.pathElements,
@@ -70,20 +67,35 @@ describe('ZKP Module - Integration Tests', function () {
 
     const verified = await client.verifyProofLocally(proof, publicSignals, 'register');
     assert.strictEqual(verified, true);
+    // bound to the message
+    const rebound = await client.verifyProofLocally(proof, [publicSignals[0], (message + 1n).toString()], 'register');
+    assert.strictEqual(rebound, false);
 
-    const result = await client.generateRegistrationProof({ secret, nullifier, leaves });
+    const result = await client.generateRegistrationProof({ secret, nullifier, leaves, message });
     assert.strictEqual(typeof result.proof, 'string');
     assert.strictEqual(result.proof.startsWith('0x'), true);
     assert.strictEqual(result.root, merkleProof.pathRoot);
-    assert.strictEqual(result.publicInputs.length > 0, true);
+    assert.deepStrictEqual(result.publicInputs, [merkleProof.pathRoot.toString(), message.toString()]);
+  });
+
+  it('should require a message', async function () {
+    const secret = 'zkp-secret';
+    const nullifier = 123n;
+    const leaves = [await client.calculateLeaf(secret, nullifier)];
+
+    await assert.rejects(client.generateRegistrationProof({ secret, nullifier, leaves }), /message is required/);
+    await assert.rejects(client.generateCommitmentProof('commitment-secret', {}), /message is required/);
+    await assert.rejects(client.generateCommitmentProof('commitment-secret', 'domain'), /options object/);
   });
 
   it('should generate and verify a commitment proof', async function () {
     const secret = 'commitment-secret';
     const domain = 'domain';
     const encoded = new TextEncoder().encode(secret + domain);
+    const message = 7n;
     const input = {
       secret: ffjavascript.utils.leBuff2int(encoded),
+      message,
     };
 
     const wasmPath = path.join(circuitsPath, 'commitment_js', 'commitment.wasm');
@@ -96,10 +108,14 @@ describe('ZKP Module - Integration Tests', function () {
 
     const verified = await client.verifyProofLocally(proof, publicSignals, 'commitment');
     assert.strictEqual(verified, true);
+    // public signals are [commitment, message]; the proof is bound to the message
+    assert.strictEqual(publicSignals[1], message.toString());
+    const rebound = await client.verifyProofLocally(proof, [publicSignals[0], '8'], 'commitment');
+    assert.strictEqual(rebound, false);
 
-    const result = await client.generateCommitmentProof(secret, domain);
+    const result = await client.generateCommitmentProof(secret, { message, domain });
     assert.strictEqual(typeof result.proof, 'string');
     assert.strictEqual(result.proof.startsWith('0x'), true);
-    assert.strictEqual(result.publicInputs.length > 0, true);
+    assert.deepStrictEqual(result.publicInputs, publicSignals);
   });
 });

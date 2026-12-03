@@ -4,95 +4,55 @@ include "../node_modules/circomlib/circuits/bitify.circom";
 include "../node_modules/circomlib/circuits/pedersen.circom";
 include "merkleTree.circom";
 
-// computes Pedersen(nullifier + secret)
-// template CommitmentHasher() {
-//     signal input nullifier;
-//     signal input secret;
-//     signal output commitment;
-//     signal output nullifierHash;
-
-//     component commitmentHasher = Pedersen(496);
-//     component nullifierHasher = Pedersen(248);
-
-//     component nullifierBits = Num2Bits(248);
-//     component secretBits = Num2Bits(248);
-//     nullifierBits.in <== nullifier;
-//     secretBits.in <== secret;
-//     for (var i = 0; i < 248; i++) {
-//         nullifierHasher.in[i] <== nullifierBits.out[i];
-//         commitmentHasher.in[i] <== nullifierBits.out[i];
-//         commitmentHasher.in[i + 248] <== secretBits.out[i];
-//     }
-
-//     commitment <== commitmentHasher.out[0];
-//     nullifierHash <== nullifierHasher.out[0];
-// }
-
-template WalletAndSecretHasher() {
+// leaf = Pedersen(secret ‖ nullifier).x
+// The x coordinate: the y coordinate alone is shared by (x, y) and (-x, y), so two inputs would collide.
+template LeafHasher() {
     signal input secret;
     signal input nullifier;
-    signal output commitment;
+    signal output leaf;
 
     component secretBits = Num2Bits(256);
     component nullifierBits = Num2Bits(256);
-    
     secretBits.in <== secret;
     nullifierBits.in <== nullifier;
 
-    component WSHasher = Pedersen(256*2);
+    component hasher = Pedersen(512);
     for (var i = 0; i < 256; i++) {
-        WSHasher.in[i] <== secretBits.out[i];
-        WSHasher.in[i + 256] <== nullifierBits.out[i];
+        hasher.in[i] <== secretBits.out[i];
+        hasher.in[i + 256] <== nullifierBits.out[i];
     }
-    
-    commitment <== WSHasher.out[1];
-    
+
+    leaf <== hasher.out[0];
 }
 
-// Verifies that commitment that corresponds to given secret and nullifier is included in the merkle tree of deposits
+// Proves that Pedersen(secret ‖ nullifier) is a leaf of the registry tree with the given root,
+// and binds the proof to `message`. The Runner derives the message from the userOpHash, so a
+// proof, or any re-encoded copy of it, can only authorize the operation it was made for.
 template Register(levels) {
     signal input root;
-    signal input nullifierHash;
-    signal input recipient; // not taking part in any computations
-    signal input relayer;  // not taking part in any computations
-    signal input fee;      // not taking part in any computations
-    signal input refund;   // not taking part in any computations
+    signal input message;
 
-    signal input nullifier;
     signal input secret;
+    signal input nullifier;
     signal input pathElements[levels];
     signal input pathIndices[levels];
 
-    // component hasher = CommitmentHasher();
-    // hasher.nullifier <== nullifier;
-    // hasher.secret <== secret;
-    // hasher.nullifierHash === nullifierHash;
-
-    component leafCommitmentHasher = WalletAndSecretHasher();
-    leafCommitmentHasher.nullifier <== nullifier;
-    leafCommitmentHasher.secret <== secret;
-    // leafCommitmentHasher.secret <== smartContractWalletAddress + hasher.commitment;
+    component leafHasher = LeafHasher();
+    leafHasher.secret <== secret;
+    leafHasher.nullifier <== nullifier;
 
     component tree = MerkleTreeChecker(levels);
-    tree.leaf <== leafCommitmentHasher.commitment;
+    tree.leaf <== leafHasher.leaf;
     tree.root <== root;
     for (var i = 0; i < levels; i++) {
         tree.pathElements[i] <== pathElements[i];
         tree.pathIndices[i] <== pathIndices[i];
     }
 
-    // Add hidden signals to make sure that tampering with recipient or fee will invalidate the snark proof
-    // Most likely it is not required, but it's better to stay on the safe side and it only takes 2 constraints
-    // Squares are used to prevent optimizer from removing those constraints
-    signal recipientSquare;
-    signal feeSquare;
-    signal relayerSquare;
-    signal refundSquare;
-    recipientSquare <== recipient * recipient;
-    feeSquare <== fee * fee;
-    relayerSquare <== relayer * relayer;
-    refundSquare <== refund * refund;
+    // snarkjs already binds every public input; the square keeps `message` in a constraint
+    // regardless of the proving setup.
+    signal messageSquare;
+    messageSquare <== message * message;
 }
 
-component main {public [root, nullifierHash]}= Register(20);
-// component main = WalletAndSecretHasher();
+component main {public [root, message]} = Register(20);

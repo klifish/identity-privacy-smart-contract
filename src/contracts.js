@@ -208,6 +208,13 @@ const ABIs = {
     'function validateUserOp(tuple(address sender, uint256 nonce, bytes initCode, bytes callData, bytes32 accountGasLimits, uint256 preVerificationGas, bytes32 gasFees, bytes paymasterAndData, bytes signature) userOp, bytes32 userOpHash, uint256 missingAccountFunds) external returns (uint256)',
     'function getNonce() external view returns (uint256)',
     'function preVerifySignature(bytes calldata signature, bytes32 userOpHash) external',
+    'function verifiedOps(bytes32 userOpHash) external view returns (bool)',
+    'function UpdateCommitment(bytes calldata proof, uint256 newCommitment) external',
+    'function rotationMessage(uint256 newCommitment) external view returns (uint256)',
+    'function isValidSignature(bytes32 hash, bytes calldata signature) external view returns (bytes4)',
+    'function signatureMessage(bytes32 hash) external view returns (uint256)',
+    'function GetCommitment() external view returns (uint256)',
+    'function GetCountId() external view returns (uint256)',
     'event ContractDeployed(address indexed contractAddress)',
   ],
 
@@ -224,6 +231,8 @@ const ABIs = {
     'function execute(address dest, uint256 value, bytes calldata func) external',
     'function getNonce() external view returns (uint256)',
     'function preVerifySignature(bytes calldata signature, bytes32 userOpHash) external',
+    'function verifyProof(bytes calldata signature, bytes32 userOpHash) external view returns (bool)',
+    'function verifiedOps(bytes32 userOpHash) external view returns (bool)',
     'event ContractDeployed(address indexed contractAddress)',
   ],
 
@@ -235,8 +244,10 @@ const ABIs = {
 
   UserData: [
     'function update(string calldata newData, bytes calldata proof) external',
-    'function getData() external view returns (string memory)',
-    'function getCommitment() external view returns (uint256)',
+    'function updateMessage(string calldata newData) external view returns (uint256)',
+    'function nonce() external view returns (uint256)',
+    'function read() external view returns (string memory)',
+    'function commitment() external view returns (address)',
   ],
 
   EntryPoint: [

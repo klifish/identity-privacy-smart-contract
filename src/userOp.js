@@ -247,20 +247,36 @@ class UserOpClient {
   /**
    * Fill UserOp with defaults and estimate gas
    * @param {Object} userOp - Partial UserOperation
-   * @param {string} getNonceFunction - Function name to get nonce
+   * @param {Object|string} [options] - Options (a string is taken as getNonceFunction, the former
+   *   second parameter)
+   * @param {bigint} [options.nonceKey] - Take the nonce from this EntryPoint nonce key. Use a fresh
+   *   randomNonceKey() for the shared Runner: users of one key sequence invalidate each other's
+   *   pending operations (and with them the proofs made for their userOpHash)
+   * @param {string} [options.getNonceFunction='getNonce'] - Account function for the key-0 nonce
    * @returns {Promise<Object>} - Filled UserOperation
    */
-  async fillUserOp(userOp, getNonceFunction = 'getNonce') {
+  async fillUserOp(userOp, options = {}) {
+    const { nonceKey, getNonceFunction = 'getNonce' } =
+      typeof options === 'string' ? { getNonceFunction: options } : options;
     const op1 = { ...userOp };
 
     // Get nonce if not provided
     if (op1.nonce == null) {
-      const accountContract = new ethers.Contract(
-        op1.sender,
-        [`function ${getNonceFunction}() view returns(uint256)`],
-        this.provider
-      );
-      op1.nonce = await accountContract[getNonceFunction]();
+      if (nonceKey != null) {
+        const entryPoint = new ethers.Contract(
+          this.entryPointAddress,
+          ['function getNonce(address sender, uint192 key) view returns (uint256)'],
+          this.provider
+        );
+        op1.nonce = await entryPoint.getNonce(op1.sender, nonceKey);
+      } else {
+        const accountContract = new ethers.Contract(
+          op1.sender,
+          [`function ${getNonceFunction}() view returns(uint256)`],
+          this.provider
+        );
+        op1.nonce = await accountContract[getNonceFunction]();
+      }
     }
 
     // Estimate callGasLimit if not provided
@@ -355,7 +371,17 @@ class UserOpClient {
   }
 }
 
+/**
+ * A random 192-bit EntryPoint nonce key. With a fresh key per operation, operations sent through
+ * the shared Runner neither collide nor reveal a per-user sequence number.
+ * @returns {bigint}
+ */
+function randomNonceKey() {
+  return BigInt(ethers.hexlify(ethers.randomBytes(24)));
+}
+
 module.exports = {
+  randomNonceKey,
   DefaultsForUserOp,
   fillUserOpDefaults,
   packAccountGasLimits,

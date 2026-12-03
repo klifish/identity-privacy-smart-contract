@@ -2,23 +2,25 @@
 pragma solidity >=0.7.0 <0.9.0;
 
 // Interface definition for a Zero-Knowledge Proof verifier.
+// Public signals of the commitment circuit: [commitment, message].
 interface IVerifier {
     function verifyProof(
         uint[2] calldata _pA,
         uint[2][2] calldata _pB,
         uint[2] calldata _pC,
-        uint[1] calldata _pubSignals
+        uint[2] calldata _pubSignals
     ) external view returns (bool);
 }
 
-// This contract allows a data provider to send and store cryptographic commitments of data sets.
-// The stored commitments can then be used to verify the ownership of the provided data sets using Zero-Knowledge Proofs.
+// Stores a commitment to a secret and checks zero-knowledge proofs of knowledge of that secret.
+// Each proof is bound to a message: the contract that owns this module derives the message from
+// the operation being authorized, so a proof only ever authorizes that one operation.
 contract Commitment {
     uint256 commitment;
 
     IVerifier public immutable verifier;
-    // The contract that created this module (a MyAccount or a UserData). Only it may replace
-    // the commitment, so the replay protection and countId bookkeeping there cannot be bypassed.
+    // The contract that created this module (a MyAccount or a UserData). Only it may replace the
+    // commitment; it checks the proof for the replacement itself.
     address public immutable owner;
 
     constructor(IVerifier _verifier, uint256 _commitment) {
@@ -31,10 +33,7 @@ contract Commitment {
         return commitment;
     }
 
-    function UpdateCommitment(
-        bytes calldata _proof,
-        uint256 _commitment
-    ) public onlyOwner onlyVerified(_proof) {
+    function UpdateCommitment(uint256 _commitment) public onlyOwner {
         commitment = _commitment;
     }
 
@@ -43,55 +42,18 @@ contract Commitment {
         _;
     }
 
-    function _deserializeProofAndPublicSignals(
-        bytes calldata _proofAndPubSignals
-    )
-        public
-        pure
-        returns (
-            uint[2] memory _pA,
-            uint[2][2] memory _pB,
-            uint[2] memory _pC,
-            uint[1] memory _pubSignals
-        )
-    {
-        (_pA, _pB, _pC, _pubSignals) = abi.decode(
-            _proofAndPubSignals,
-            (uint[2], uint[2][2], uint[2], uint[1])
-        );
-    }
-
+    /**
+     * Check a proof of knowledge of the current commitment's secret, made for `_message`.
+     * @param _proof abi.encode(uint[2] pA, uint[2][2] pB, uint[2] pC); the public signals are
+     *        not taken from the caller but set here to [current commitment, _message]
+     * @param _message the message the caller derived from the operation being authorized
+     */
     function verify(
-        bytes calldata _proofAndPubSignals
+        bytes calldata _proof,
+        uint256 _message
     ) public view returns (bool) {
-        (
-            uint[2] memory _pA,
-            uint[2][2] memory _pB,
-            uint[2] memory _pC,
-            uint[1] memory _pubSignals
-        ) = _deserializeProofAndPublicSignals(_proofAndPubSignals);
-        require(_pubSignals[0] == commitment, "Invalid commitment");
-        return verifier.verifyProof(_pA, _pB, _pC, _pubSignals);
-    }
-
-    modifier onlyVerified(bytes calldata _proof) {
-        require(verify(_proof), "Proof verification failed");
-        _;
-    }
-
-    function convertBytesToUint256Array(
-        bytes memory signature
-    ) public pure returns (uint256[24] memory) {
-        require(signature.length == 768, "Invalid signature length");
-
-        uint256[24] memory result;
-        for (uint256 i = 0; i < 24; i++) {
-            uint256 word;
-            assembly {
-                word := mload(add(signature, add(32, mul(i, 32))))
-            }
-            result[i] = word;
-        }
-        return result;
+        (uint[2] memory _pA, uint[2][2] memory _pB, uint[2] memory _pC) = abi
+            .decode(_proof, (uint[2], uint[2][2], uint[2]));
+        return verifier.verifyProof(_pA, _pB, _pC, [commitment, _message]);
     }
 }

@@ -1,45 +1,42 @@
-const { register } = require("module");
-const path = require("path");
 const { expect } = require("chai");
 const circomlibjs = require("circomlibjs");
 const { ethers } = require("hardhat");
-const ffjavascript = require("ffjavascript");
-const utils = require('../scripts/utils');
 const merkleTree = require('fixed-merkle-tree');
 const { setupHasher, hashLeftRight } = require('../scripts/utilities/hasher');
-const snarkjs = require("snarkjs");
-const { Runner } = require("mocha");
+const { ZKPClient, messageFromHash } = require("../src/zkp");
+const { randomNonceKey } = require("../src/userOp");
+const { CIRCUITS, EP_ARTIFACT, proofVariants, buildUserOp } = require("./testutils");
 
 
 describe('Runner', function () {
     const SEED = "mimcsponge";
     const MERKLE_TREE_LEVEL = process.env.MERKLE_TREE_LEVEL
     const SECRET = "hello world";
+    const NULLIFIER = 0n;
+    const zkp = new ZKPClient({ circuitsPath: CIRCUITS });
 
     let registerVerifier;
     let entryPoint;
+    let entryPointContract;
     let runnerFactory;
     let runner;
     let registry;
     let hasher;
     let hasherOffChain;
     let signer;
-    let treeOffChain;
 
-    let babyjub;
-    let F;
+    const registeredLeaves = async () => (await registry.queryFilter(registry.filters.UserRegistered()))
+        .sort((a, b) => Number(a.args.index - b.args.index))
+        .map((event) => event.args.leaf);
+    // Runner signature abi.encode(pA, pB, pC, root), made for `message`.
+    const registrationProof = async (secret, nullifier, message) =>
+        (await zkp.generateRegistrationProof({ secret, nullifier, leaves: await registeredLeaves(), message })).proof;
+    const runnerOp = async (to, value, nonceKey) => buildUserOp(entryPointContract, await runner.getAddress(),
+        runner.interface.encodeFunctionData("execute", [to, value, "0x"]), nonceKey);
 
-    let wasm
-    let zkey
     before(async () => {
         signer = (await ethers.getSigners())[0];
-        babyjub = await circomlibjs.buildBabyjub();
-        F = babyjub.F;
-
-        wasm = path.join(__dirname, "..", "build", "circuits", "register_js", "register.wasm");
-        zkey = path.join(__dirname, "..", "build", "circuits", "register_final.zkey");
         hasherOffChain = await setupHasher();
-
     });
 
     it("Should deploy the RegisterGroth16Verifier", async () => {
@@ -90,6 +87,7 @@ describe('Runner', function () {
         const events = await entryPointFactory.queryFilter(filter);
 
         entryPoint = events[0].args.entryPointAddress;
+        entryPointContract = await ethers.getContractAt(EP_ARTIFACT, entryPoint);
 
         expect(events.length).to.be.equal(1);
         expect(events[0].args.entryPointAddress).to.be.a.properAddress;
@@ -115,11 +113,7 @@ describe('Runner', function () {
 
         const filter = runnerFactory.filters.RunnerCreated();
         const events = await runnerFactory.queryFilter(filter);
-
-        if (events.length === 0) {
-            console.log("No RunnerCreated event found");
-            return;
-        }
+        expect(events.length).to.be.greaterThan(0);
 
         const latestEvent = events[events.length - 1];
 
@@ -144,80 +138,25 @@ describe('Runner', function () {
     });
 
     it("Should register a new user", async () => {
-        let userAddress = "0xD1ab3ee7F715377856E7Cd612Df17Fd7dd09d1d7";
+        const leaf = await zkp.calculateLeaf(SECRET, NULLIFIER);
 
-        const secret = SECRET;
-        const secretBuff = (new TextEncoder()).encode(secret)
-        const secretBigInt = ffjavascript.utils.leBuff2int(secretBuff)
-
-        const nullifier = 0n;
-
-        const src = [userAddress, secretBigInt, nullifier]
-        leaf = await utils.pedersenHashMultipleInputs(src)
-
-        const hP = babyjub.unpackPoint(leaf);
-        hp1 = F.toObject(hP[1])
-
-        await expect(registry.registerUser(hp1)).to.emit(registry, 'UserRegistered').withArgs(hp1, 0);
-
+        await expect(registry.registerUser(leaf)).to.emit(registry, 'UserRegistered').withArgs(leaf, 0);
     });
 
 
     it("Should construct a Merkle tree off-chain", async () => {
-
-        const events = await registry.queryFilter(registry.filters.UserRegistered());
-        const sortedEvents = events.sort((a, b) => (a.args.index < b.args.index ? -1 : a.args.index > b.args.index ? 1 : 0));
-        const leafs = sortedEvents.map(event => event.args.leaf);
-
-        treeOffChain = new merkleTree.MerkleTree(MERKLE_TREE_LEVEL, leafs, { hashFunction: (left, right) => hashLeftRight(hasherOffChain, left, right) });
-        const root = treeOffChain.root;
-        const isValidRoot = await registry.isKnownRoot(root);
-        expect(isValidRoot).to.be.true;
-
+        const treeOffChain = new merkleTree.MerkleTree(MERKLE_TREE_LEVEL, await registeredLeaves(), { hashFunction: (left, right) => hashLeftRight(hasherOffChain, left, right) });
+        expect(await registry.isKnownRoot(treeOffChain.root)).to.be.true;
     });
 
-    it("Should generate a proof for the registered user", async () => {
+    it("Should verify a registration proof only for the message it was made for", async () => {
+        const message = messageFromHash(ethers.id("some operation"));
+        const { proofComponents: { pA, pB, pC, pubSignals } } = await zkp.generateRegistrationProof({
+            secret: SECRET, nullifier: NULLIFIER, leaves: await registeredLeaves(), message,
+        });
 
-        let userAddress = "0xD1ab3ee7F715377856E7Cd612Df17Fd7dd09d1d7";
-
-        const secret = SECRET;
-        const secretBuff = (new TextEncoder()).encode(secret)
-        const secretBigInt = ffjavascript.utils.leBuff2int(secretBuff)
-
-        const nullifier = 0n;
-
-        const src = [userAddress, secretBigInt, nullifier]
-        leaf = await utils.pedersenHashMultipleInputs(src)
-
-        const hP = babyjub.unpackPoint(leaf);
-        hp1 = F.toObject(hP[1])
-
-        const merkleProof = treeOffChain.proof(hp1);
-
-        const input = {
-            "root": merkleProof.pathRoot,
-            "nullifierHash": "987654321",
-            "recipient": "100",
-            "relayer": "50",
-            "fee": "10",
-            "refund": "5",
-            "nullifier": nullifier,
-            "secret": secretBigInt,
-            "pathElements": merkleProof.pathElements,
-            "pathIndices": merkleProof.pathIndices,
-            "smartContractWalletAddress": userAddress
-        }
-
-        const { proof: proofJson, publicSignals: publicInputs } = await snarkjs.groth16.fullProve(input, wasm, zkey);
-
-        let { pA, pB, pC, pubSignals } = await utils.groth16ExportSolidityCallData(proofJson, publicInputs);
-        const serializedProofandPublicSignals = ethers.AbiCoder.defaultAbiCoder().encode(["uint[2]", "uint[2][2]", "uint[2]", "uint[2]"], [pA, pB, pC, pubSignals]);
-
-        const isValid = await registry.verify(pA, pB, pC, pubSignals, { gasLimit: 1000000 });
-
-        // const events = await registry.queryFilter(registry.filters.ProofVerified());
-        // expect(events[0].args.result).to.be.true;
-
+        expect(await registry.verify(pA, pB, pC, pubSignals)).to.equal(true);
+        expect(await registry.verify(pA, pB, pC, [pubSignals[0], messageFromHash(ethers.id("another operation"))])).to.equal(false);
     });
 
     it("should be able to call transfer", async () => {
@@ -240,49 +179,52 @@ describe('Runner', function () {
 
     });
 
-    it("Should validate the proof in Runner via _validateSignature", async () => {
-        let userAddress = "0xD1ab3ee7F715377856E7Cd612Df17Fd7dd09d1d7";
+    // The full flow: proof made for the userOpHash -> preVerifySignature -> EntryPoint.handleOps -> execute.
+    it("Should run a UserOperation whose proof was made for its userOpHash", async () => {
+        await (await signer.sendTransaction({ to: await runner.getAddress(), value: ethers.parseEther("3") })).wait();
+        const recipient = ethers.Wallet.createRandom().address;
+        const op = await runnerOp(recipient, ethers.parseEther("0.1"), randomNonceKey());
+        const userOpHash = await entryPointContract.getUserOpHash(op);
+        const proof = await registrationProof(SECRET, NULLIFIER, messageFromHash(userOpHash));
 
-        const secret = SECRET;
-        const secretBuff = (new TextEncoder()).encode(secret)
-        const secretBigInt = ffjavascript.utils.leBuff2int(secretBuff)
+        expect(await runner.verifyProof(proof, userOpHash)).to.equal(true);
+        await (await runner.preVerifySignature(proof, userOpHash)).wait();
+        await (await runner.preVerifySignature(proof, userOpHash)).wait(); // repeating (e.g. front-running) is a no-op
+        await (await entryPointContract.handleOps([op], signer.address)).wait();
 
-        const nullifier = 0n;
+        expect(await ethers.provider.getBalance(recipient)).to.equal(ethers.parseEther("0.1"));
+    });
 
-        const src = [userAddress, secretBigInt, nullifier]
-        leaf = await utils.pedersenHashMultipleInputs(src)
+    // The rebinding attack: take a user's proof, re-encode it, and attach it to your own operation.
+    it("Should not let a proof (or a re-encoded copy) authorize another UserOperation", async () => {
+        const attacker = (await ethers.getSigners())[2];
+        const usersOp = await runnerOp(ethers.Wallet.createRandom().address, ethers.parseEther("0.1"), randomNonceKey());
+        const proof = await registrationProof(SECRET, NULLIFIER, messageFromHash(await entryPointContract.getUserOpHash(usersOp)));
 
-        const hP = babyjub.unpackPoint(leaf);
-        hp1 = F.toObject(hP[1])
-
-        const merkleProof = treeOffChain.proof(hp1);
-
-        const input = {
-            "root": merkleProof.pathRoot,
-            "nullifierHash": "987654321",
-            "recipient": "100",
-            "relayer": "50",
-            "fee": "10",
-            "refund": "5",
-            "nullifier": nullifier,
-            "secret": secretBigInt,
-            "pathElements": merkleProof.pathElements,
-            "pathIndices": merkleProof.pathIndices,
-            "smartContractWalletAddress": userAddress
+        const attackersOp = await runnerOp(attacker.address, ethers.parseEther("1"), randomNonceKey());
+        const attackersHash = await entryPointContract.getUserOpHash(attackersOp);
+        const copies = { "as is": proof, ...(await proofVariants(proof, "register")) };
+        for (const [name, copy] of Object.entries(copies)) {
+            await expect(runner.connect(attacker).preVerifySignature(copy, attackersHash), name).to.be.revertedWith("Invalid proof");
         }
+        expect(await runner.verifiedOps(attackersHash)).to.equal(false);
+        await expect(entryPointContract.connect(attacker).handleOps([attackersOp], attacker.address)).to.be.reverted; // AA24 signature error
+    });
 
-        const { proof: proofJson, publicSignals: publicInputs } = await snarkjs.groth16.fullProve(input, wasm, zkey);
+    // With one nonce sequence, the first operation to land would invalidate the other's nonce and proof.
+    it("Should run operations that two users prepared at the same time (random nonce keys)", async () => {
+        await (await registry.registerUser(await zkp.calculateLeaf("second user", 1n))).wait();
+        const [recipientA, recipientB] = [ethers.Wallet.createRandom().address, ethers.Wallet.createRandom().address];
+        const opA = await runnerOp(recipientA, ethers.parseEther("0.2"), randomNonceKey());
+        const opB = await runnerOp(recipientB, ethers.parseEther("0.3"), randomNonceKey());
+        const hashA = await entryPointContract.getUserOpHash(opA);
+        const hashB = await entryPointContract.getUserOpHash(opB);
 
-        let { pA, pB, pC, pubSignals } = await utils.groth16ExportSolidityCallData(proofJson, publicInputs);
-        // console.log("pA: ", BigInt(pA[0]), BigInt(pA[1]));
-        const serializedProofandPublicSignals = ethers.AbiCoder.defaultAbiCoder().encode(["uint[2]", "uint[2][2]", "uint[2]", "uint[2]"], [pA, pB, pC, pubSignals]);
+        await (await runner.preVerifySignature(await registrationProof(SECRET, NULLIFIER, messageFromHash(hashA)), hashA)).wait();
+        await (await runner.preVerifySignature(await registrationProof("second user", 1n, messageFromHash(hashB)), hashB)).wait();
+        await (await entryPointContract.handleOps([opA, opB], signer.address)).wait();
 
-        const decodedProof = await runner._deserializeProofAndPublicSignals(serializedProofandPublicSignals);
-        // console.log("Decoded proof:", decodedProof);
-        const result = await runner.verifyProof(serializedProofandPublicSignals, { gasLimit: 30000000 });
-        console.log("Result of verification:", result);
-
-        // await runner.preVerifySignature(serializedProofandPublicSignals);
-
+        expect(await ethers.provider.getBalance(recipientA)).to.equal(ethers.parseEther("0.2"));
+        expect(await ethers.provider.getBalance(recipientB)).to.equal(ethers.parseEther("0.3"));
     });
 });

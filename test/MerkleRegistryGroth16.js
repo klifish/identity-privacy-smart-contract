@@ -9,6 +9,8 @@ const utils = require('../scripts/utils');
 const path = require('path');
 const snarkjs = require("snarkjs");
 
+const FIELD_SIZE = 21888242871839275222246405745257275088548364400416034343698204186575808495617n;
+
 const SEED = "mimcsponge";
 
 
@@ -40,23 +42,17 @@ describe('Registry Smart Contract', function () {
         babyjub = await circomlibjs.buildBabyjub();
         F = babyjub.F;
 
-        const signers = await ethers.getSigners();
-        const signer0 = signers[0];
-        address0 = "0xECc88Cc6a3c93AD477C6b72A486C14653803D044";
-
-        const secret = "hello world"
-        const secretBuff = (new TextEncoder()).encode(secret)
-        const secretBigInt = ffjavascript.utils.leBuff2int(secretBuff)
-
-        const nullifier = 0n;
-
-        const src = [address0, secretBigInt, nullifier]
-        leaf = await utils.pedersenHashMultipleInputs(src)
-
-        const hP = babyjub.unpackPoint(leaf);
-        hp1 = F.toObject(hP[1])
-        leafToInsert = hp1;
+        leafToInsert = await registerLeaf(SECRET, NULLIFIER);
     });
+
+    const SECRET = "hello world";
+    const NULLIFIER = 0n;
+    // leaf = Pedersen(secret ‖ nullifier).x, as in circuits/register.circom
+    async function registerLeaf(secret, nullifier) {
+        const secretBigInt = ffjavascript.utils.leBuff2int((new TextEncoder()).encode(secret));
+        const packed = await utils.pedersenHashMultipleInputs([secretBigInt, nullifier]);
+        return F.toObject(babyjub.unpackPoint(packed)[0]);
+    }
 
     it("Should deploy a hasher on chain", async () => {
         const signers = await ethers.getSigners();
@@ -169,28 +165,7 @@ describe('Registry Smart Contract', function () {
     })
 
     it('Should register a user', async function () {
-
-        const signers = await ethers.getSigners();
-        const signer0 = signers[0];
-        address0 = "0xECc88Cc6a3c93AD477C6b72A486C14653803D044";
-
-        const secret = "hello world"
-        const secretBuff = (new TextEncoder()).encode(secret)
-        const secretBigInt = ffjavascript.utils.leBuff2int(secretBuff)
-
-        const nullifier = 0n;
-
-        const src = [address0, secretBigInt, nullifier]
-        leaf = await utils.pedersenHashMultipleInputs(src)
-
-        const hP = babyjub.unpackPoint(leaf);
-        hp1 = F.toObject(hP[1])
-        console.log("The leaf(hp1) to insert is: ", hp1);
-
-
-        await expect(registry.registerUser(hp1)).to.emit(registry, 'UserRegistered').withArgs(hp1, 0);
-        // await expect(registry.registerUser(hp1)).to.emit(registry, 'UserRegistered').withArgs(hp1, 1);
-
+        await expect(registry.registerUser(leafToInsert)).to.emit(registry, 'UserRegistered').withArgs(leafToInsert, 0);
     })
 
     it("Should reject a user registration with the same leaf", async () => {
@@ -269,41 +244,27 @@ describe('Registry Smart Contract', function () {
     })
 
     it('Should generate a proof for a leaf in the Merkle Tree off chain and verify on chain', async function () {
-        wasm = path.join(__dirname, "..", "build", "circuits", "register_js", "register.wasm");
-        zkey = path.join(__dirname, "..", "build", "circuits", "register_final.zkey");
+        const wasm = path.join(__dirname, "..", "build", "circuits", "register_js", "register.wasm");
+        const zkey = path.join(__dirname, "..", "build", "circuits", "register_final.zkey");
 
         const merkleProof = treeOffChain.proof(leafToInsert);
-        const signers = await ethers.getSigners();
-        const signer0 = signers[0];
-        address0 = "0xECc88Cc6a3c93AD477C6b72A486C14653803D044";
-
-        const secret = "hello world"
-        const secretBuff = (new TextEncoder()).encode(secret)
-        const secretBigInt = ffjavascript.utils.leBuff2int(secretBuff)
-
-        const nullifier = 0n;
+        const message = BigInt(ethers.id("some operation")) % FIELD_SIZE;
 
         const input = {
             "root": merkleProof.pathRoot,
-            "nullifierHash": "987654321",
-            "recipient": "100",
-            "relayer": "50",
-            "fee": "10",
-            "refund": "5",
-            "nullifier": nullifier,
-            "secret": secretBigInt,
+            "message": message,
+            "nullifier": NULLIFIER,
+            "secret": ffjavascript.utils.leBuff2int((new TextEncoder()).encode(SECRET)),
             "pathElements": merkleProof.pathElements,
             "pathIndices": merkleProof.pathIndices,
-            "smartContractWalletAddress": address0
         }
 
-        let { proof: proofJson, publicSignals: publicInputs } = await snarkjs.groth16.fullProve(input, wasm, zkey);
-        console.log("proofJson: ", proofJson);
-        console.log("publicInputs: ", publicInputs);
+        const { proof: proofJson, publicSignals: publicInputs } = await snarkjs.groth16.fullProve(input, wasm, zkey);
+        const { pA, pB, pC, pubSignals } = await utils.groth16ExportSolidityCallData(proofJson, publicInputs);
 
-        let { pA, pB, pC, pubSignals } = await utils.groth16ExportSolidityCallData(proofJson, publicInputs);
-        registry.verify(pA, pB, pC, pubSignals)
-        // await expect(registry.verify(pA, pB, pC, pubSignals)).to.emit(registry, 'ProofVerified').withArgs(pubSignals[0], true);
+        expect(await registry.verify(pA, pB, pC, pubSignals)).to.equal(true);
+        // the proof is bound to its message
+        expect(await registry.verify(pA, pB, pC, [pubSignals[0], message + 1n])).to.equal(false);
     })
 
 

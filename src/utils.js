@@ -77,10 +77,10 @@ async function computePedersenHash(message) {
   const encodedMessage32 = new Uint8Array(32);
   encodedMessage32.set(encodedMessage);
 
-  // pedersen.hash() returns the packed point, whose top bit carries the sign of x.
-  // The commitment circuit outputs only the y-coordinate (out[1]), so return y.
+  // pedersen.hash() returns the packed point. The commitment circuit outputs its x coordinate
+  // (out[0]); the y coordinate alone would let two secrets collide (see circuits/commitment.circom).
   const hashBuffer = pedersen.hash(encodedMessage32);
-  return babyjub.F.toObject(babyjub.unpackPoint(hashBuffer)[1]);
+  return babyjub.F.toObject(babyjub.unpackPoint(hashBuffer)[0]);
 }
 
 /**

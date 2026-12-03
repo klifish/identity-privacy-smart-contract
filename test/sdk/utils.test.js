@@ -138,7 +138,7 @@ describe('Utils Module', function () {
       // 'secret1UserData' was affected by the old bug; the random secrets cover both cases.
       const secrets = ['secret1UserData', ...Array.from({ length: 10 }, () => crypto.randomBytes(12).toString('hex'))];
       for (const secret of secrets) {
-        const { publicInputs } = await zkp.generateCommitmentProof(secret);
+        const { publicInputs } = await zkp.generateCommitmentProof(secret, { message: 0n });
         assert.strictEqual(await computePedersenHash(secret), BigInt(publicInputs[0]), `mismatch for "${secret}"`);
       }
     });

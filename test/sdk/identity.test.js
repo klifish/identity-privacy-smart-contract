@@ -20,7 +20,7 @@ const circomlibjs = require('circomlibjs');
 const path = require('path');
 const { IdentityClient, calculateLeaf } = require('../../src/identity');
 const { computePedersenHash } = require('../../src/utils');
-const { ZKPClient } = require('../../src/zkp');
+const { ZKPClient, messageFromHash } = require('../../src/zkp');
 
 // Contract ABIs for direct testing
 const MyAccountFactoryABI = [
@@ -452,6 +452,7 @@ describe('Identity Module - Integration Tests', function () {
     let zkpTestSmartAccountAddress;
     let zkpTestSecret;
     const zkpTestNullifier = 0n;
+    const zkpTestMessage = messageFromHash(ethers.id('identity test operation')); // e.g. a userOpHash
     const circuitsPath = path.join(__dirname, '..', '..', 'build', 'circuits');
 
     before(async function () {
@@ -470,10 +471,10 @@ describe('Identity Module - Integration Tests', function () {
         const zkpClient = new ZKPClient({ circuitsPath });
 
         const result = await zkpClient.generateRegistrationProof({
-          smartAccountAddress: zkpTestSmartAccountAddress,
           secret: zkpTestSecret,
           nullifier: zkpTestNullifier,
           leaves,
+          message: zkpTestMessage,
         });
 
         expect(result).to.have.property('proof');
@@ -488,6 +489,7 @@ describe('Identity Module - Integration Tests', function () {
       } else {
         const result = await identityClient.proveRegistration(zkpTestSecret, zkpTestNullifier, {
           circuitsPath,
+          message: zkpTestMessage,
         });
 
         expect(result).to.have.property('proof');
@@ -507,10 +509,10 @@ describe('Identity Module - Integration Tests', function () {
         const zkpClient = new ZKPClient({ circuitsPath });
 
         const proofResult = await zkpClient.generateRegistrationProof({
-          smartAccountAddress: zkpTestSmartAccountAddress,
           secret: zkpTestSecret,
           nullifier: zkpTestNullifier,
           leaves,
+          message: zkpTestMessage,
         });
 
         const { pA, pB, pC, pubSignals } = proofResult.proofComponents;
@@ -520,6 +522,7 @@ describe('Identity Module - Integration Tests', function () {
       } else {
         const proofResult = await identityClient.proveRegistration(zkpTestSecret, zkpTestNullifier, {
           circuitsPath,
+          message: zkpTestMessage,
         });
 
         const isValid = await identityClient.verifyRegistration(proofResult.proof);
@@ -533,12 +536,10 @@ describe('Identity Module - Integration Tests', function () {
         this.skip(); // proveAndVerifyRegistration only available via IdentityClient
       }
 
-      const result = await identityClient.proveAndVerifyRegistration(
-        zkpTestSmartAccountAddress,
-        zkpTestSecret,
-        zkpTestNullifier,
-        { circuitsPath }
-      );
+      const result = await identityClient.proveAndVerifyRegistration(zkpTestSecret, zkpTestNullifier, {
+        circuitsPath,
+        message: zkpTestMessage,
+      });
 
       expect(result.isValid).to.be.true;
       expect(result).to.have.property('proof');
@@ -550,6 +551,8 @@ describe('Identity Module - Integration Tests', function () {
     it('should fail verification with wrong secret', async function () {
       const wrongSecret = 'wrong-secret-12345';
 
+      // An expect.fail() inside the try would be caught below and the test could never fail.
+      let failed = false;
       try {
         if (useDirectContracts) {
           const leaves = await helpers.getRegisteredLeaves();
@@ -558,46 +561,45 @@ describe('Identity Module - Integration Tests', function () {
           // This should fail because the wrong secret produces a different leaf
           // that is not in the Merkle tree
           await zkpClient.generateRegistrationProof({
-            smartAccountAddress: zkpTestSmartAccountAddress,
             secret: wrongSecret,
             nullifier: zkpTestNullifier,
             leaves,
+            message: zkpTestMessage,
           });
-          expect.fail('Should have thrown an error');
         } else {
-          await identityClient.proveRegistration(wrongSecret, zkpTestNullifier, { circuitsPath });
-          expect.fail('Should have thrown an error');
+          await identityClient.proveRegistration(wrongSecret, zkpTestNullifier, { circuitsPath, message: zkpTestMessage });
         }
       } catch (error) {
         // Expected: proof generation should fail because leaf is not in tree
-        expect(error).to.exist;
+        failed = true;
         console.log('Correctly failed with wrong secret:', error.message.substring(0, 50) + '...');
       }
+      expect(failed, 'proof generation should fail for a secret that is not registered').to.be.true;
     });
 
     it('should fail verification with wrong nullifier', async function () {
       const wrongNullifier = 999999n;
 
+      let failed = false;
       try {
         if (useDirectContracts) {
           const leaves = await helpers.getRegisteredLeaves();
           const zkpClient = new ZKPClient({ circuitsPath });
 
           await zkpClient.generateRegistrationProof({
-            smartAccountAddress: zkpTestSmartAccountAddress,
             secret: zkpTestSecret,
             nullifier: wrongNullifier,
             leaves,
+            message: zkpTestMessage,
           });
-          expect.fail('Should have thrown an error');
         } else {
-          await identityClient.proveRegistration(zkpTestSecret, wrongNullifier, { circuitsPath });
-          expect.fail('Should have thrown an error');
+          await identityClient.proveRegistration(zkpTestSecret, wrongNullifier, { circuitsPath, message: zkpTestMessage });
         }
       } catch (error) {
-        expect(error).to.exist;
+        failed = true;
         console.log('Correctly failed with wrong nullifier:', error.message.substring(0, 50) + '...');
       }
+      expect(failed, 'proof generation should fail for a nullifier that is not registered').to.be.true;
     });
   });
 
@@ -654,10 +656,10 @@ describe('Identity Module - Integration Tests', function () {
       const leaves = await helpers.getRegisteredLeaves();
       const zkpClient = new ZKPClient({ circuitsPath });
       const proofResult = await zkpClient.generateRegistrationProof({
-        smartAccountAddress: accountResult.address,
         secret: userSecret,
         nullifier: nullifier,
         leaves,
+        message: messageFromHash(ethers.id('full workflow operation')),
       });
       expect(proofResult).to.have.property('proofComponents');
       console.log('Step 3: ZKP proof generated');

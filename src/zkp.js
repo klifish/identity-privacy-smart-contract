@@ -30,6 +30,26 @@ function hashLeftRightSync(hasher, left, right) {
 }
 
 /**
+ * Map a 32-byte hash (e.g. a userOpHash, or a message a contract returns) to the field element a
+ * proof commits to. Contracts reduce the same way: uint256(hash) % SNARK_SCALAR_FIELD.
+ * @param {string|bigint} hash - 0x-prefixed hex string or bigint
+ * @returns {bigint}
+ */
+function messageFromHash(hash) {
+  return BigInt(hash) % FIELD_SIZE;
+}
+
+function requireMessage(message) {
+  if (message === undefined || message === null) {
+    throw new Error(
+      'message is required: a proof only authorizes the operation it is made for ' +
+      '(use messageFromHash(userOpHash) for a UserOperation, or the message the contract returns)'
+    );
+  }
+  return messageFromHash(message);
+}
+
+/**
  * ZKP Client for generating and verifying proofs.
  * Works in both Node.js and browser environments.
  */
@@ -140,21 +160,26 @@ class ZKPClient {
     const src = [secretBigInt, nullifierBigInt];
     const srcHash = await pedersenHashMultipleInputs(src);
 
+    // The register circuit uses the x coordinate of the Pedersen point as the leaf.
     const babyjub = await circomlibjs.buildBabyjub();
     const hP = babyjub.unpackPoint(srcHash);
-    return babyjub.F.toObject(hP[1]);
+    return babyjub.F.toObject(hP[0]);
   }
 
   /**
-   * Generate registration proof (Merkle tree membership)
+   * Generate registration proof (Merkle tree membership), bound to a message
    * @param {Object} params - Proof parameters
    * @param {string} params.secret - User secret
    * @param {bigint} params.nullifier - Nullifier
    * @param {Array<bigint>} params.leaves - All leaves in the tree
+   * @param {string|bigint} params.message - What the proof authorizes; for a Runner UserOperation
+   *   its userOpHash. The proof is invalid for any other message.
    * @returns {Promise<{proof: string, proofComponents: Object, publicInputs: Array, root: bigint}>}
+   *   `proof` is the Runner signature: abi.encode(pA, pB, pC, root)
    */
   async generateRegistrationProof(params) {
     const { secret, nullifier, leaves } = params;
+    const message = requireMessage(params.message);
 
     const wasmPath = this._getCircuitPath('registerWasm');
     const zkeyPath = this._getCircuitPath('registerZkey');
@@ -167,11 +192,7 @@ class ZKPClient {
 
     const input = {
       root: merkleProof.pathRoot,
-      nullifierHash: '987654321', // Can be customized
-      recipient: '100',
-      relayer: '50',
-      fee: '10',
-      refund: '5',
+      message,
       nullifier: nullifierBigInt,
       secret: secretBigInt,
       pathElements: merkleProof.pathElements,
@@ -187,10 +208,10 @@ class ZKPClient {
     // Export to Solidity format
     const { pA, pB, pC, pubSignals } = await groth16ExportSolidityCallData(proof, publicSignals);
 
-    // Encode for contract call
+    // Encode for the Runner: the contract supplies the message itself, so only the root travels along
     const serializedProof = ethers.AbiCoder.defaultAbiCoder().encode(
-      ['uint[2]', 'uint[2][2]', 'uint[2]', 'uint[2]'],
-      [pA, pB, pC, pubSignals]
+      ['uint[2]', 'uint[2][2]', 'uint[2]', 'uint256'],
+      [pA, pB, pC, merkleProof.pathRoot]
     );
 
     return {
@@ -228,27 +249,38 @@ class ZKPClient {
   }
 
   /**
-   * Generate commitment proof (for data access)
+   * Generate commitment proof (knowledge of the secret behind a commitment), bound to a message
    * @param {string} secret - User secret
-   * @param {string} domain - Domain separator (optional)
+   * @param {Object} options - Options
+   * @param {string|bigint} options.message - What the proof authorizes: the userOpHash of a
+   *   MyAccount UserOperation, or what MyAccount.rotationMessage / signatureMessage or
+   *   UserData.updateMessage returns. The proof is invalid for any other message.
+   * @param {string} [options.domain=''] - Domain separator appended to the secret (e.g. 'UserData')
    * @returns {Promise<{proof: string, proofComponents: Object, publicInputs: Array}>}
+   *   `proof` is abi.encode(pA, pB, pC); contracts supply the public signals themselves
    */
-  async generateCommitmentProof(secret, domain = '') {
+  async generateCommitmentProof(secret, options = {}) {
+    if (typeof options !== 'object' || options === null) {
+      throw new Error('generateCommitmentProof(secret, { message, domain }): the second argument is an options object');
+    }
+    const message = requireMessage(options.message);
+    const domain = options.domain || '';
+
     const wasmPath = this._getCircuitPath('commitmentWasm');
     const zkeyPath = this._getCircuitPath('commitmentZkey');
 
     const encodedMessage = new TextEncoder().encode(secret + domain);
     const encodedMessageBigInt = ffjavascript.utils.leBuff2int(encodedMessage);
 
-    const input = { secret: encodedMessageBigInt };
+    const input = { secret: encodedMessageBigInt, message };
 
     const { proof, publicSignals } = await snarkjs.groth16.fullProve(input, wasmPath, zkeyPath);
 
     const { pA, pB, pC, pubSignals } = await groth16ExportSolidityCallData(proof, publicSignals);
 
     const serializedProof = ethers.AbiCoder.defaultAbiCoder().encode(
-      ['uint[2]', 'uint[2][2]', 'uint[2]', 'uint[1]'],
-      [pA, pB, pC, pubSignals]
+      ['uint[2]', 'uint[2][2]', 'uint[2]'],
+      [pA, pB, pC]
     );
 
     return {
@@ -314,16 +346,17 @@ async function generateRegistrationProof(config, params) {
  * Generate commitment proof (standalone function)
  * @param {Object} config - Configuration with circuitsPath or circuitFiles
  * @param {string} secret - User secret
- * @param {string} domain - Domain separator
+ * @param {Object} options - { message, domain }, see ZKPClient.generateCommitmentProof
  * @returns {Promise<Object>}
  */
-async function generateCommitmentProof(config, secret, domain = '') {
+async function generateCommitmentProof(config, secret, options = {}) {
   const client = new ZKPClient(config);
-  return client.generateCommitmentProof(secret, domain);
+  return client.generateCommitmentProof(secret, options);
 }
 
 module.exports = {
   ZKPClient,
   generateRegistrationProof,
   generateCommitmentProof,
+  messageFromHash,
 };

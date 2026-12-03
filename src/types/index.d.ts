@@ -136,8 +136,14 @@ export declare class UserOpClient {
   /** Pack a UserOperation */
   packUserOp(userOp: UserOperation): PackedUserOperation;
 
-  /** Fill UserOp with defaults and estimate gas */
-  fillUserOp(userOp: Partial<UserOperation>, getNonceFunction?: string): Promise<UserOperation>;
+  /**
+   * Fill UserOp with defaults and estimate gas. For the shared Runner pass
+   * { nonceKey: randomNonceKey() }. A string is taken as getNonceFunction (the former parameter).
+   */
+  fillUserOp(
+    userOp: Partial<UserOperation>,
+    options?: { nonceKey?: bigint; getNonceFunction?: string } | string
+  ): Promise<UserOperation>;
 
   /** Send UserOperation to bundler */
   sendUserOperation(userOp: UserOperation): Promise<{ result: string }>;
@@ -183,6 +189,9 @@ export declare function getDefaultUserOp(
   options?: { validUntil?: number; validAfter?: number }
 ): UserOperation;
 
+/** A random 192-bit EntryPoint nonce key (use a fresh one per Runner operation) */
+export declare function randomNonceKey(): bigint;
+
 // ============ ZKP Module Types ============
 
 export interface ProofComponents {
@@ -196,9 +205,25 @@ export interface RegistrationProofParams {
   secret: string;
   nullifier: bigint;
   leaves: bigint[];
+  /** What the proof authorizes; for a Runner UserOperation its userOpHash */
+  message: string | bigint;
+}
+
+export interface CommitmentProofOptions {
+  /**
+   * What the proof authorizes: a MyAccount userOpHash, or what MyAccount.rotationMessage /
+   * signatureMessage or UserData.updateMessage returns
+   */
+  message: string | bigint;
+  /** Domain separator appended to the secret (e.g. 'UserData') */
+  domain?: string;
 }
 
 export interface ProofResult {
+  /**
+   * Contract encoding: abi.encode(pA, pB, pC, root) for a registration proof (the Runner
+   * signature), abi.encode(pA, pB, pC) for a commitment proof
+   */
   proof: string;
   proofComponents: ProofComponents;
   publicInputs: string[];
@@ -214,11 +239,11 @@ export declare class ZKPClient {
   /** Calculate Merkle tree leaf from credentials */
   calculateLeaf(secret: string, nullifier: bigint): Promise<bigint>;
 
-  /** Generate registration proof (Merkle tree membership) */
+  /** Generate registration proof (Merkle tree membership), bound to params.message */
   generateRegistrationProof(params: RegistrationProofParams): Promise<ProofResult>;
 
-  /** Generate commitment proof (for data access) */
-  generateCommitmentProof(secret: string, domain?: string): Promise<ProofResult>;
+  /** Generate commitment proof (knowledge of the secret), bound to options.message */
+  generateCommitmentProof(secret: string, options: CommitmentProofOptions): Promise<ProofResult>;
 
   /** Verify proof locally using verification key */
   verifyProofLocally(
@@ -236,8 +261,11 @@ export declare function generateRegistrationProof(
 export declare function generateCommitmentProof(
   config: { circuitsPath?: string },
   secret: string,
-  domain?: string
+  options: CommitmentProofOptions
 ): Promise<ProofResult>;
+
+/** Reduce a 32-byte hash (e.g. a userOpHash) to the field element a proof commits to */
+export declare function messageFromHash(hash: string | bigint): bigint;
 
 // ============ Contracts Module Types ============
 
@@ -359,11 +387,13 @@ declare const sdk: {
     getUserOpHash: typeof getUserOpHash;
     getCallData: typeof getCallData;
     getDefaultUserOp: typeof getDefaultUserOp;
+    randomNonceKey: typeof randomNonceKey;
   };
   zkp: {
     ZKPClient: typeof ZKPClient;
     generateRegistrationProof: typeof generateRegistrationProof;
     generateCommitmentProof: typeof generateCommitmentProof;
+    messageFromHash: typeof messageFromHash;
   };
   contracts: {
     ContractAddresses: typeof ContractAddresses;

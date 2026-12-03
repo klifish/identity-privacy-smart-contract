@@ -131,9 +131,9 @@ async function computePedersenHash(message) {
     let F = babyJub.F;
     const hP = babyJub.unpackPoint(hashBuffer);
 
-    // The commitment circuit outputs only the y-coordinate (out[1]). The packed buffer
-    // also carries the sign of x in its top bit, so return y instead of the raw buffer.
-    return F.toObject(hP[1]);
+    // The commitment circuit outputs the x coordinate (out[0]); the y coordinate alone would
+    // let two secrets collide (see circuits/commitment.circom).
+    return F.toObject(hP[0]);
   } catch (error) {
     console.error("Error in computePedersenHash:", error.message);
     throw error;
