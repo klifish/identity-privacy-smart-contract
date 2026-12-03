@@ -17,10 +17,14 @@ contract Commitment {
     uint256 commitment;
 
     IVerifier public immutable verifier;
+    // The contract that created this module (a MyAccount or a UserData). Only it may replace
+    // the commitment, so the replay protection and countId bookkeeping there cannot be bypassed.
+    address public immutable owner;
 
     constructor(IVerifier _verifier, uint256 _commitment) {
         verifier = _verifier;
         commitment = _commitment;
+        owner = msg.sender;
     }
 
     function GetCommitment() public view returns (uint256) {
@@ -30,8 +34,13 @@ contract Commitment {
     function UpdateCommitment(
         bytes calldata _proof,
         uint256 _commitment
-    ) public onlyVerified(_proof) {
+    ) public onlyOwner onlyVerified(_proof) {
         commitment = _commitment;
+    }
+
+    modifier onlyOwner() {
+        require(msg.sender == owner, "Commitment: caller is not the owner");
+        _;
     }
 
     function _deserializeProofAndPublicSignals(

@@ -169,7 +169,57 @@ describe('MyAccount Smart Contract', function () {
 
         expect(commitmentUpdated).to.be.equal(commitmentToBeUpdated);
         expect(commitmentOld).to.be.not.equal(commitmentUpdated);
+        expect(await myAccount.GetCountId()).to.be.equal(countId + 1n); // the rotation itself advances countId
 
+    });
+
+    // Serialized commitment proof that `message` is the preimage of the current commitment.
+    async function commitmentProof(message) {
+        const wasm = path.join(__dirname, "..", "build", "circuits", "commitment_js", "commitment.wasm");
+        const zkey = path.join(__dirname, "..", "build", "circuits", "commitment_final.zkey");
+        const input = { secret: ffjavascript.utils.leBuff2int(new TextEncoder().encode(message)) };
+        const { proof, publicSignals } = await snarkjs.groth16.fullProve(input, wasm, zkey);
+        const { pA, pB, pC, pubSignals } = await groth16ExportSolidityCallData(proof, publicSignals);
+        return ethers.AbiCoder.defaultAbiCoder().encode(["uint[2]", "uint[2][2]", "uint[2]", "uint[1]"], [pA, pB, pC, pubSignals]);
+    }
+
+    // Rotation must keep working with no manual step: countId tells the client which secret is current.
+    it("Should rotate the commitment again using the advanced countId", async () => {
+        const countId = await myAccount.GetCountId();
+        const newCommitment = await computePedersenHash(secret + countId);
+
+        await (await myAccount.UpdateCommitment(await commitmentProof(secret + (countId - 1n)), newCommitment)).wait();
+
+        expect(await myAccount.GetCommitment()).to.be.equal(newCommitment);
+        expect(await myAccount.GetCountId()).to.be.equal(countId + 1n);
+    });
+
+    // countId must move only together with the commitment, or clients derive the wrong secret and get locked out.
+    it("Should not let anyone change countId outside UpdateCommitment", async () => {
+        const attacker = await ethers.provider.getSigner(2);
+        const countIdBefore = await myAccount.GetCountId();
+
+        const increaseCountId = ethers.id("IncreaseCountId()").slice(0, 10); // selector of the removed public function
+        await expect(attacker.sendTransaction({ to: await myAccount.getAddress(), data: increaseCountId })).to.be.reverted;
+
+        expect(await myAccount.GetCountId()).to.be.equal(countIdBefore);
+    });
+
+    // The Commitment module is its own contract: calling it directly must not skip the account's checks.
+    it("Should reject commitment updates that bypass the account", async () => {
+        const attacker = await ethers.provider.getSigner(2);
+        const commitmentModule = await ethers.getContractAt("Commitment", await myAccount.commitmentModule());
+        const countId = await myAccount.GetCountId();
+        const commitmentBefore = await myAccount.GetCommitment();
+
+        // A valid proof for the current commitment, e.g. one copied from an earlier transaction.
+        const proof = await commitmentProof(secret + (countId - 1n));
+        await expect(
+            commitmentModule.connect(attacker).UpdateCommitment(proof, await computePedersenHash("attacker"))
+        ).to.be.revertedWith("Commitment: caller is not the owner");
+
+        expect(await myAccount.GetCommitment()).to.be.equal(commitmentBefore);
+        expect(await commitmentModule.owner()).to.be.equal(await myAccount.getAddress());
     });
 
     // it("Should not be able to use the same proof twice", async () => {
@@ -198,7 +248,27 @@ describe('MyAccount Smart Contract', function () {
     //     }
     // });
 
-    it('Should be able to call transfer', async () => {
+    // execute() only accepts calls from the EntryPoint; tests call it as the EntryPoint via impersonation.
+    async function asEntryPoint() {
+        await ethers.provider.send("hardhat_impersonateAccount", [entryPoint]);
+        await ethers.provider.send("hardhat_setBalance", [entryPoint, "0x56BC75E2D63100000"]); // 100 ETH for gas
+        return ethers.getSigner(entryPoint);
+    }
+
+    it('Should reject execute from anyone other than the EntryPoint', async () => {
+        const signer = await ethers.provider.getSigner(0);
+        const attacker = await ethers.provider.getSigner(2);
+        await (await signer.sendTransaction({ to: await myAccount.getAddress(), value: ethers.parseEther("1") })).wait();
+
+        await expect(
+            myAccount.connect(attacker).execute(attacker.address, ethers.parseEther("1"), '0x')
+        ).to.be.revertedWith("account: not from EntryPoint");
+        await expect(
+            myAccount.connect(attacker).execute(ethers.ZeroAddress, 0, '0x00')
+        ).to.be.revertedWith("account: not from EntryPoint");
+    })
+
+    it('Should be able to call transfer via the EntryPoint', async () => {
 
         // signer -> myAccount -> signer1
         const signer = await ethers.provider.getSigner(0);
@@ -215,14 +285,14 @@ describe('MyAccount Smart Contract', function () {
 
         // Send 1 ETH from myAccount to signer1
         const balanceBefore = await ethers.provider.getBalance(signer1.address);
-        tx = await myAccount.execute(signer1.address, ethers.parseEther("1"), '0x');
+        tx = await myAccount.connect(await asEntryPoint()).execute(signer1.address, ethers.parseEther("1"), '0x');
         receipt = await tx.wait();
 
         const balanceAfter = await ethers.provider.getBalance(signer1.address);
         expect(balanceAfter - balanceBefore).to.be.equal(ethers.parseEther("1"));
     })
 
-    it('Should be able to deploy a new contract', async () => {
+    it('Should be able to deploy a new contract via the EntryPoint', async () => {
         const signer = await ethers.provider.getSigner(0);
         myAccountAddress = await myAccount.getAddress();
 
@@ -239,13 +309,13 @@ describe('MyAccount Smart Contract', function () {
         const userData = deployUserData.data;
         const func = userData;
 
-        tx = await myAccount.execute(ethers.ZeroAddress, ethers.parseEther("0"), func);
+        tx = await myAccount.connect(await asEntryPoint()).execute(ethers.ZeroAddress, ethers.parseEther("0"), func);
         await tx.wait();
-        // console.log("receipt", receipt.logs);
 
         const filter = myAccount.filters.ContractDeployed();
         const events = await myAccount.queryFilter(filter);
-        console.log("Events:", events);
+        expect(events.length).to.be.equal(1);
+        expect(events[0].args.newContract).to.be.a.properAddress;
 
     });
 });

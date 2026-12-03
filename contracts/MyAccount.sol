@@ -33,10 +33,6 @@ contract MyAccount is BaseAccount, Initializable {
         return countId;
     }
 
-    function IncreaseCountId() public {
-        countId++;
-    }
-
     /// @inheritdoc BaseAccount
     function entryPoint() public view virtual override returns (IEntryPoint) {
         return _entryPoint;
@@ -50,11 +46,18 @@ contract MyAccount is BaseAccount, Initializable {
         return commitmentModule.GetCommitment();
     }
 
+    /**
+     * rotate the commitment. countId advances only here, so it always tells clients which
+     * secret is current: the proof is for secret‖(countId-1), the new commitment for secret‖countId
+     * @param proof proof of knowledge of the current commitment's preimage
+     * @param _commitment the new commitment
+     */
     function UpdateCommitment(
         bytes calldata proof,
         uint256 _commitment
     ) external onlyVerified(proof) {
         commitmentModule.UpdateCommitment(proof, _commitment);
+        countId++;
     }
 
     modifier onlyVerified(bytes calldata proof) {
@@ -74,8 +77,9 @@ contract MyAccount is BaseAccount, Initializable {
     }
 
     /**
-     * execute a transaction (called directly from owner, or by entryPoint)
-     * @param dest destination address to call
+     * execute a transaction; only callable by the EntryPoint, i.e. after the
+     * UserOperation's proof has passed _validateSignature
+     * @param dest destination address to call (address(0) deploys `func` as init code)
      * @param value the value to pass in this call
      * @param func the calldata to pass in this call
      */
@@ -84,7 +88,7 @@ contract MyAccount is BaseAccount, Initializable {
         uint256 value,
         bytes calldata func
     ) external {
-        // _requireFromEntryPointOrOwner();
+        _requireFromEntryPoint();
 
         if (dest == address(0)) {
             address newContract = _deployContract(func);

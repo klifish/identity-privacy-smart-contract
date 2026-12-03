@@ -84,4 +84,24 @@ describe("UserData", function () {
         const updatedData = await userData.read();
         expect(updatedData).to.equal(newData);
     })
+
+    // The commitment module belongs to the UserData contract; nobody else may replace its commitment.
+    it("Should not let anyone replace the UserData commitment", async function () {
+        const attacker = (await ethers.getSigners())[2];
+        const commitmentModule = await ethers.getContractAt("Commitment", await userData.commitment());
+        const commitmentBefore = await commitmentModule.GetCommitment();
+
+        // A valid proof for the current commitment, e.g. one copied from an earlier update() call.
+        const encodedMessageBigInt = ffjavascript.utils.leBuff2int(new TextEncoder().encode(secret));
+        const { proof: proofJson, publicSignals: publicInputs } = await snarkjs.groth16.fullProve({ secret: encodedMessageBigInt }, wasm, zkey);
+        const { pA, pB, pC, pubSignals } = await groth16ExportSolidityCallData(proofJson, publicInputs);
+        const proof = ethers.AbiCoder.defaultAbiCoder().encode(["uint[2]", "uint[2][2]", "uint[2]", "uint[1]"], [pA, pB, pC, pubSignals]);
+
+        await expect(
+            commitmentModule.connect(attacker).UpdateCommitment(proof, await computePedersenHash("attacker"))
+        ).to.be.revertedWith("Commitment: caller is not the owner");
+
+        expect(await commitmentModule.GetCommitment()).to.be.equal(commitmentBefore);
+        expect(await commitmentModule.owner()).to.be.equal(await userData.getAddress());
+    })
 });
