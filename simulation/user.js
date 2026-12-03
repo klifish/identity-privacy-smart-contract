@@ -115,7 +115,7 @@ async function main() {
     const allTransactionData = readAllTransactionData(allTransactionHashes);
     console.log(`Read ${allTransactionData.length} transaction data files.`);
 
-    const walletsPath = path.join(__dirname, "wallets.json");
+    const walletsPath = path.join(__dirname, "wallets.public.json");
     const wallets = getWalletsFromFile(walletsPath);
 
     console.log("getting smart account addresses...");

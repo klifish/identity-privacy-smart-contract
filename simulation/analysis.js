@@ -34,8 +34,8 @@ function filterTransactionsByAddressRecursive(transactions, address) {
 
 async function main() {
     txs = JSON.parse(fs.readFileSync(dataPath));
-    // Read wallets.json from simulation directory
-    const walletsPath = path.join(__dirname, "wallets.json");
+    // Read the public wallet data (addresses only) from the simulation directory
+    const walletsPath = path.join(__dirname, "wallets.public.json");
     const wallets = JSON.parse(fs.readFileSync(walletsPath, "utf8"));
     const smartAccountAddresses = wallets.map(w => w.smartAccountAddress.toLowerCase());
 

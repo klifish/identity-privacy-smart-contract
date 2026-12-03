@@ -1,0 +1,133 @@
+[
+  {
+    "index": 0,
+    "address": "0x101Ca8248F9632DBB95c1F726F77d1dcBCd9aE3D",
+    "smartAccountAddress": "0x4617f2760072B83c1A1f8535486a7aebe4cE4157",
+    "accountShuffling": [
+      {
+        "smartAccountAddress": "0x85299bB7767Ab0101c8c560269C4Cc59E106f066"
+      },
+      {
+        "smartAccountAddress": "0xADbF1abf9584a9653d1F68bf71455F001180b1dD"
+      }
+    ]
+  },
+  {
+    "index": 1,
+    "address": "0xe1E8e65F5726d6Ff88796294287a89B4a8589A99",
+    "smartAccountAddress": "0xa237EA273F9d9895198Afc4C58eeB36EcdAee93F",
+    "accountShuffling": [
+      {
+        "smartAccountAddress": "0x9360ee38b1B5A26973d466e8eD9E92D7eD3A178b"
+      },
+      {
+        "smartAccountAddress": "0xCBa1c6F82aF25f8EB8FAd986eA3cEF024e0eE810"
+      }
+    ]
+  },
+  {
+    "index": 2,
+    "address": "0x2bD5aC1c910Ad29B1D44c17E2a06Bd9a46B8dE8E",
+    "smartAccountAddress": "0xeC913c328AdF7030Bbe02Ba724D744Fc0fF0f93b",
+    "accountShuffling": [
+      {
+        "smartAccountAddress": "0xB65B2C224Ff1340f59099Daf4FaFc48ADB45B157"
+      },
+      {
+        "smartAccountAddress": "0x8616A6E4F575FDD23F49C4e631DF84B4ce75CD81"
+      }
+    ]
+  },
+  {
+    "index": 3,
+    "address": "0xd6C9B9e624505CB0e117Bb7991de7dB1ac0C9cf3",
+    "smartAccountAddress": "0xC9B89Bd5E5c474fbA64B834f323E407f0226ab48",
+    "userDataAddress": "0x9D95F138a27a8b65936EB5600319C4F6BBC1585d",
+    "accountShuffling": [
+      {
+        "smartAccountAddress": "0x9b68aa9F9db98a9b52eF26C5E4a4Fc86af5A3a90"
+      },
+      {
+        "smartAccountAddress": "0xBA2e9b04b5f5a66c15D4A63A97aCBB68b37c7030"
+      }
+    ]
+  },
+  {
+    "index": 4,
+    "address": "0x0E4FfC8eFA0efb4432B56EA2aEC56745e2cd35f3",
+    "smartAccountAddress": "0xC1C7aD141B7D611e01b0f1D80892f82c77E0062c",
+    "accountShuffling": [
+      {
+        "smartAccountAddress": "0xBf3921b2D6c4Fe505816D63A2CDeaBB7FD39d1f9"
+      },
+      {
+        "smartAccountAddress": "0xd8424e605dD498a02Ed3aB2342B8c78039799E11"
+      }
+    ]
+  },
+  {
+    "index": 5,
+    "address": "0x7185DE4878Fa7F22aDd09b30F54c958ccD73ef7C",
+    "smartAccountAddress": "0x4C0a4E797BC670Ce137249D3e5B87CD86031c2A8",
+    "accountShuffling": [
+      {
+        "smartAccountAddress": "0x0b59d9BB1761344823953A7FdF266E720A1bF50B"
+      },
+      {
+        "smartAccountAddress": "0xF30c6a1224516D23C79B5E3B96f72B6081c655A2"
+      }
+    ]
+  },
+  {
+    "index": 6,
+    "address": "0xef0a62416942E8A5BDAD58cea4f1568216265e7A",
+    "smartAccountAddress": "0x0A7e54999C1651Bc7119A7e8b1b246f02EC92105",
+    "accountShuffling": [
+      {
+        "smartAccountAddress": "0xDC6e87FD8Ff10c6D2a2b5DD97fb56f6832E30cd4"
+      },
+      {
+        "smartAccountAddress": "0x2Bbd64D7ddDA3E56F1832db9F966CE11FA12A3bb"
+      }
+    ]
+  },
+  {
+    "index": 7,
+    "address": "0x8e0c77fF828eE7a19f382aA7303ABC3Afe655288",
+    "smartAccountAddress": "0xa99EFC483c705f0F37505C8F1a899C20F45ecBed",
+    "accountShuffling": [
+      {
+        "smartAccountAddress": "0x6dB8548D08808088ad405eE31fBbE32df043682a"
+      },
+      {
+        "smartAccountAddress": "0xF549736fAcC962ea7a5233abEE62Dca0Fe952446"
+      }
+    ]
+  },
+  {
+    "index": 8,
+    "address": "0x70AD0c9E8BA62dbAb43612844F96ED364DB226B1",
+    "smartAccountAddress": "0x7BF58445FBD457F3F5818A60140302D99c01a844",
+    "accountShuffling": [
+      {
+        "smartAccountAddress": "0x33B02bF97f38d56f7Cc7BEa0f774E085Fe0b35e1"
+      },
+      {
+        "smartAccountAddress": "0xda091D32f681E093D6a1B6d7881314DBA7f72925"
+      }
+    ]
+  },
+  {
+    "index": 9,
+    "address": "0x7044D7AC9c957Ed0F31c5964D0b000cc4abEB57d",
+    "smartAccountAddress": "0xB73FaC9eD2a336Da1c73D3fFEa614b822bC48389",
+    "accountShuffling": [
+      {
+        "smartAccountAddress": "0x27150Bc20ed05229D24ad2796B5943EDe030D7d6"
+      },
+      {
+        "smartAccountAddress": "0xc6cfaccd69b8b4A926229ec1109abA0F86009bFd"
+      }
+    ]
+  }
+]

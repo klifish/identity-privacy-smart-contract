@@ -9,7 +9,7 @@ with open("role_senders.json") as f:
     predicted_clusters = json.load(f)
 
 # === Step 2: Load ground truth ===
-with open("../role_merged_wallets.json") as f:
+with open("../role_merged_wallets.public.json") as f:
     role_entries = json.load(f)
 
 true_groups = []

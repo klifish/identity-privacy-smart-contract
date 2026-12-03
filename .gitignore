@@ -6,5 +6,8 @@ build
 simulation/wallets.json
 simulation/data/
 simulation/*.json
+# public copies of the wallet files (no private keys or secrets), see simulation/exportPublicWallets.js
+!simulation/*.public.json
+simulation/accountShuffling/role_merged_wallets.json
 
 simulation/accountShuffling/venv

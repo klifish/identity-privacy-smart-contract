@@ -8,7 +8,7 @@ with open("./clusterResult.json") as f:
     cluster_data = json.load(f)
 
 # Load wallets
-with open("../../wallets_with_shuffling.json") as f:
+with open("../../wallets_with_shuffling.public.json") as f:
     wallets = json.load(f)
 
 # Load uid => role mapping from trace_features

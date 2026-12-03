@@ -30,7 +30,7 @@ with open("../trace_features.jsonl") as f:
         if "uid" in r and "role" in r:
             uid_to_role[r["uid"]] = r["role"]
 
-with open("../wallets_with_shuffling.json") as f:
+with open("../wallets_with_shuffling.public.json") as f:
     wallets = json.load(f)
 
 address_to_role = {}

@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 
 // Step 1: Load JSON files
-const roles = JSON.parse(fs.readFileSync(path.join(__dirname, "..", 'role_merged_wallets.json')));
+const roles = JSON.parse(fs.readFileSync(path.join(__dirname, "..", 'role_merged_wallets.public.json')));
 const transactions = JSON.parse(fs.readFileSync(path.join(__dirname, "..", 'cache/enrichedTransactions.json')));
 
 // Step 2: Build a mapping from UserDataContract address to role

@@ -8,7 +8,7 @@ with open("./clusterResultKMeans.json") as f:
     cluster_data = json.load(f)
 
 # Load ground truth (wallets)
-with open("../wallets_with_shuffling.json") as f:
+with open("../../wallets_with_shuffling.public.json") as f:
     wallets = json.load(f)
 
 # Build address => uid mapping

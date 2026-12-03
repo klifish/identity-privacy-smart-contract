@@ -11,7 +11,7 @@ with open("../../trace_features.jsonl") as f:
         if "uid" in r and "role" in r:
             uid_to_role[r["uid"]] = r["role"]
 
-with open("../../wallets_with_shuffling.json") as f:
+with open("../../wallets_with_shuffling.public.json") as f:
     wallets = json.load(f)
 
 address_to_role = {}
@@ -23,7 +23,7 @@ for w in wallets:
         if "smartAccountAddress" in a:
             address_to_role[a["smartAccountAddress"].lower()] = role
 
-with open("../role_merged_wallets.json") as f:
+with open("../role_merged_wallets.public.json") as f:
     merged_data = json.load(f)
 
 mismatch_count = 0

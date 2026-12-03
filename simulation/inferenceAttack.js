@@ -2,7 +2,7 @@ const { ethers } = require("hardhat");
 const fs = require("fs");
 const path = require("path");
 
-const walletsFilePath = "./simulation/wallets.json";
+const walletsFilePath = "./simulation/wallets.public.json";
 
 function generateAttackerPriorKnowledge() {
     const wallets = JSON.parse(fs.readFileSync(walletsFilePath, "utf8"));
