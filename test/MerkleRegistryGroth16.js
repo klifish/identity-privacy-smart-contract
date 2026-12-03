@@ -106,6 +106,18 @@ describe('Registry Smart Contract', function () {
         expect(await registry.getLevels()).to.equal(MERKLE_TREE_LEVEL);
     })
 
+    // Only the operator may add leaves; otherwise anyone could join the set and prove membership.
+    it("Should only let the owner register users", async function () {
+        const [owner, , attacker] = await ethers.getSigners();
+        const nextIndexBefore = await registry.nextIndex();
+
+        const attempt = registry.connect(attacker).registerUser(12345n);
+        await expect(attempt).to.be.revertedWithCustomError(registry, "OwnableUnauthorizedAccount").withArgs(attacker.address);
+
+        expect(await registry.nextIndex()).to.equal(nextIndexBefore);
+        expect(await registry.owner()).to.equal(owner.address);
+    })
+
     it("Should check zeros", async () => {
         const zeros = await buildZeros(hasher, MERKLE_TREE_LEVEL, 0);
 

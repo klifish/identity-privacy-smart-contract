@@ -27,7 +27,9 @@ const MerkleRegistryABI = [
   'function verify(uint[2] calldata _pA, uint[2][2] calldata _pB, uint[2] calldata _pC, uint[2] calldata _pubSignals) external view returns (bool)',
   'function roots(uint256) external view returns (uint256)',
   'function currentRootIndex() external view returns (uint32)',
+  'function owner() external view returns (address)',
   'event UserRegistered(uint256 leaf, uint32 index)',
+  'error OwnableUnauthorizedAccount(address account)', // registerUser is owner-only
 ];
 
 /**

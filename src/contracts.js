@@ -215,7 +215,9 @@ const ABIs = {
     'function registerUser(uint256 leaf) external',
     'function isKnownRoot(uint256 root) external view returns (bool)',
     'function getLastRoot() external view returns (uint256)',
+    'function owner() external view returns (address)',
     'event UserRegistered(uint256 leaf, uint32 index)',
+    'error OwnableUnauthorizedAccount(address account)', // registerUser is owner-only
   ],
 
   Runner: [

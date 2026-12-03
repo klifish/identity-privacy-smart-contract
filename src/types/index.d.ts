@@ -73,10 +73,10 @@ export declare class IdentityClient {
   /** Create a new smart account */
   createSmartAccount(secret: string, options?: CreateAccountOptions): Promise<CreateAccountResult>;
 
-  /** Register user to Merkle tree with leaf value */
+  /** Register user to Merkle tree with leaf value (the signer must be the registry owner) */
   registerUserWithLeaf(leaf: bigint): Promise<{ success: boolean; alreadyRegistered: boolean }>;
 
-  /** Register user to Merkle tree */
+  /** Register user to Merkle tree (the signer must be the registry owner) */
   registerUser(
     secret: string,
     nullifier: bigint

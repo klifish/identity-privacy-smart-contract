@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity >=0.8.0;
 
+import "@openzeppelin/contracts/access/Ownable.sol";
 import "./MerkleTreeWithHistory.sol";
 import "hardhat/console.sol";
 
@@ -13,7 +14,7 @@ interface IVerifier {
     ) external view returns (bool);
 }
 
-contract MerkleRegistry is MerkleTreeWithHistory {
+contract MerkleRegistry is MerkleTreeWithHistory, Ownable {
     mapping(bytes32 => bool) public usedNullifiers; // Track used nullifiers to prevent proof reuse
     IVerifier public immutable verifier;
     // Events
@@ -26,12 +27,13 @@ contract MerkleRegistry is MerkleTreeWithHistory {
         uint32 _levels,
         IHasher _hasher,
         IVerifier _verifier
-    ) MerkleTreeWithHistory(_levels, _hasher) {
+    ) MerkleTreeWithHistory(_levels, _hasher) Ownable(msg.sender) {
         verifier = _verifier;
     }
 
-    // Function to register a new user by inserting a new leaf into the Merkle tree
-    function registerUser(uint256 _leaf) external {
+    // Register a new user by inserting a leaf into the Merkle tree. Only the owner (the operator)
+    // may do this; otherwise anyone could add a leaf and obtain a valid membership proof.
+    function registerUser(uint256 _leaf) external onlyOwner {
         // console.log("Registering leaf:", uint256(_leaf));
 
         uint32 index = _insert(_leaf);

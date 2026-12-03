@@ -52,7 +52,7 @@ const result = await identityClient.createSmartAccount('my-secret', {
 });
 console.log('Smart Account:', result.address);
 
-// 注册用户到 Merkle 树
+// 注册用户到 Merkle 树（只有注册表的 owner，即部署它的运营方账户，才能注册）
 const registerResult = await identityClient.registerUser(
   result.address,
   'my-secret',
