@@ -10,7 +10,8 @@ const path = require('path');
 
 // Amoy configuration
 const AMOY_RPC_URL = process.env.API_URL;
-const PRIVATE_KEY = "15e0c4872f8cc5b022a6782baa434eefde01947d1ea3b553eae1e3eed3954b31";
+const PRIVATE_KEY = process.env.PRIVATE_KEY; // from .env, loaded by hardhat.config.js
+if (!PRIVATE_KEY) throw new Error("PRIVATE_KEY is not set: add it to .env (see .env.example)");
 const MERKLE_TREE_LEVEL = 20;
 const ENTRY_POINT_ADDRESS = "0x0000000071727De22E5E9d8BAf0edAc6f37da032";
 
