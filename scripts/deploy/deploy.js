@@ -17,6 +17,7 @@ const {
   checkCircuitArtifacts,
   circuitArtifactHashes,
 } = require('../../src/deploy');
+const { operatorSigner } = require('./operator');
 
 const ROOT = path.join(__dirname, '..', '..');
 const NETWORK_NAMES = { polygonAmoy: 'amoy' };
@@ -51,7 +52,7 @@ async function main() {
   const record = earlier || { network, gitCommit: gitCommit() };
   record.circuits = circuits;
 
-  const [signer] = await hre.ethers.getSigners();
+  const signer = await operatorSigner(hre);
   console.log(`Network ${network}, operator ${await signer.getAddress()}`);
   const result = await deploySystem(signer, {
     artifacts: artifactsFromDir(hre.config.paths.artifacts),

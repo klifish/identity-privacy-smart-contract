@@ -19,12 +19,12 @@ const { ZKPClient, messageFromHash } = require('../../src/zkp');
 const { computePedersenHash } = require('../../src/utils');
 const { randomNonceKey } = require('../../src/userOp');
 const { artifactsFromDir, circuitArtifactHashes } = require('../../src/deploy');
+const { operatorSigner, LOCAL_NETWORKS } = require('./operator');
 
 const { ethers } = hre;
 const ROOT = path.join(__dirname, '..', '..');
 const CIRCUITS = path.join(ROOT, 'build', 'circuits');
 const NETWORK_NAMES = { polygonAmoy: 'amoy' };
-const LOCAL_NETWORKS = ['localhost', 'hardhat'];
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const pol = (wei) => `${ethers.formatEther(wei)} POL`;
@@ -87,7 +87,7 @@ async function main() {
   const network = NETWORK_NAMES[hre.network.name] || hre.network.name;
   const record = require(path.join(ROOT, 'deployments', `${network}.json`));
   const c = record.contracts;
-  const [operator] = await ethers.getSigners();
+  const operator = await operatorSigner(hre);
   if (operator.address.toLowerCase() !== record.operator.toLowerCase()) {
     throw new Error(`The deployment's operator is ${record.operator}, the configured key is ${operator.address}`);
   }
