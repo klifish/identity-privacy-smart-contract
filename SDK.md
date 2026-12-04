@@ -8,11 +8,12 @@ An SDK for privacy-preserving identity management, built on zero-knowledge proof
 # From npm (once published)
 npm install identity-privacy-sdk
 
-# Or from a local checkout
+# Or from a local checkout, after npm run build there has fetched the circuit files (see Circuit files)
 npm install /path/to/identity-privacy-smart-contract
 
 # Or with npm link (development)
 cd /path/to/identity-privacy-smart-contract
+npm run build
 npm link
 
 cd /path/to/your-project
@@ -238,7 +239,7 @@ npm run deploy:local                       # local node (npx hardhat node); reco
 PAYMASTER_DEPOSIT=5 npm run deploy:amoy    # Amoy; key from PRIVATE_KEY in .env; record in deployments/amoy.json
 ```
 
-The deployer (the operator) is also the owner of the Registry (only it can register members), the admin of the RunnerFactory (it maintains the Runner's allowlist and withdraws funds) and the paymaster's signer. The record also keeps the sha256 of the circuit files: if the local `build/circuits` differs from the record, a later run refuses to continue. The circuit files of the current Amoy deployment, the ones its verifiers accept, are attached to the GitHub release `amoy-2026-12` together with SHA256SUMS.
+The deployer (the operator) is also the owner of the Registry (only it can register members), the admin of the RunnerFactory (it maintains the Runner's allowlist and withdraws funds) and the paymaster's signer. The record also keeps the sha256 of the circuit files: if the local `build/circuits` differs from the record, a later run refuses to continue. The circuit files of the current Amoy deployment, the ones its verifiers accept, are attached to the GitHub release `amoy-2026-12` together with SHA256SUMS; `npm run build` fetches them (see Circuit files).
 
 After deploying, run the smoke test, which uses the system the way an application does: the operator registers a new member, and the member deploys a UserData through the Runner and then updates it, both operations sponsored by the paymaster. On a public network the operations go through an ERC-4337 bundler, which checks the ERC-7562 validation rules. Every run adds a member to the registry (its secret is not kept).
 
@@ -410,9 +411,38 @@ npm link identity-privacy-sdk
 npm unlink identity-privacy-sdk
 ```
 
+## Circuit files
+
+Proofs need three files per circuit in `build/circuits`: the wasm, which computes the witness, the zkey (the proving key) and the verification key. The zkey comes from a Groth16 setup, which is random: it cannot be made again, and the verifiers in `contracts/` are exported from it. So the build never makes a setup:
+
+```bash
+npm run build                      # compile the circuits, then fetch and check the files of the Amoy deployment
+npm run build -- --verify-setup    # also check that each zkey is a setup of its circuit (downloads the 76 MB Powers of Tau once)
+```
+
+`npm run build` compiles the circuits; compiling is deterministic. When a circuit has the constraints of the deployment in `deployments/amoy.json`, the build uses that deployment's files: it downloads the ones `build/circuits` lacks from the release `amoy-2026-12` and checks each against the sha256 in the record. It then checks that the verifiers in `contracts/` were exported from the zkeys. It writes only to `build/circuits`, and stops with an error if the constraints of a circuit have changed. Comments do not change the constraints, but the wasm contains line numbers: when the lines of a circuit have moved, the build keeps the deployed wasm.
+
+`--verify-setup` runs `snarkjs zkey verify` for each circuit: the zkey must be a setup of the compiled circuit on the Hermez Powers of Tau for 2^16 constraints (`powersOfTau28_hez_final_16.ptau`, with the blake2b hash that the snarkjs README lists). With it, the checks tie the deployed verifiers to the circuit sources.
+
+### Changing a circuit
+
+A circuit with new constraints needs a new setup, and a new setup needs a new deployment:
+
+```bash
+npm run circuit:new-setup -- commitment    # register, commitment or both
+```
+
+This compiles the circuit, makes a new setup, and writes `<circuit>_final.zkey` and `<circuit>_vk.json` to `build/circuits` and the verifier to `contracts/`. It refuses a circuit that still has the deployed constraints; `--force` makes a new setup anyway. A zkey that is not the deployed one is never deleted: before one is replaced, it is kept as `<circuit>_final.<hash>.zkey`. The setup has two contributions, both made on this machine. Whoever makes a setup and keeps its random values can forge proofs, so this suits a prototype; a production deployment needs a setup made by several parties (a ceremony).
+
+The Amoy deployment rejects proofs made with the new setup, and `npm run build` warns about it until the setup is deployed:
+
+1. Commit the circuit and the new verifier.
+2. Deploy anew: move `deployments/amoy.json` away (into `deployments/amoy-history.json`) and run `npm run deploy:amoy` (see Deployment).
+3. Publish the six circuit files (`register.wasm`, `register_final.zkey`, `register_vk.json`, and the same for commitment) with SHA256SUMS in a new GitHub release. In `scripts/circuits.js`, set `DEPLOYMENT.release` to that release and `DEPLOYMENT.r1cs` to the hashes that `circuit:new-setup` printed.
+
 ## Tests
 
-The tests use Mocha and run on Hardhat's in-process network, so no node needs to be running. Tests that generate proofs need the circuit files in `build/circuits`, and these must match the verifiers in `contracts/`. Download them from the release `amoy-2026-12` (its notes show where each file goes), or regenerate them with `npm run build:circuit`, which also rewrites the verifiers; after that they no longer match the Amoy deployment.
+The tests use Mocha and run on Hardhat's in-process network, so no node needs to be running. Tests that generate proofs need the circuit files in `build/circuits`, matching the verifiers in `contracts/`: run `npm run build` first (see Circuit files). The contract tests read `MERKLE_TREE_LEVEL` from `.env` (see `.env.example`).
 
 ```bash
 # All tests (contracts and SDK)
