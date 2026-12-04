@@ -360,9 +360,6 @@ npm run test:identity    # identity module
 npm run test:userOp      # UserOperation module
 npm run test:zkp         # proof generation and verification
 npm run test:contracts   # contracts module
-
-# Coverage report (needs nyc, which is not installed)
-npm run test:coverage
 ```
 
 ### Test layout

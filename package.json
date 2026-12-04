@@ -56,7 +56,6 @@
     "test:identity": "npx hardhat test test/sdk/identity.test.js",
     "test:userOp": "npx hardhat test test/sdk/userOp.test.js",
     "test:contracts": "npx hardhat test test/sdk/contracts.test.js",
-    "test:coverage": "nyc npm test",
     "build:circuit:compile:register": "mkdir -p build/circuits && npx circom2 circuits/register.circom --r1cs --wasm --sym -o build/circuits",
     "build:circuit:compile:commitment": "mkdir -p build/circuits && npx circom2 circuits/commitment.circom --r1cs --wasm --sym -o build/circuits",
     "build:circuit:compile": "npm run build:circuit:compile:register && npm run build:circuit:compile:commitment",
