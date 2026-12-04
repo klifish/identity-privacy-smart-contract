@@ -15,6 +15,12 @@ const contracts = require('./contracts');
 const utils = require('./utils');
 const deploy = require('./deploy');
 
+// Shorthand properties below, so that Node.js finds every name for `import { ... }` from an ES module
+const { generateSecret } = secret;
+const { createSmartAccount, registerUser } = identity;
+const { generateRegistrationProof: generateProof } = zkp;
+const { getUserOpHash, packUserOp } = userOp;
+
 module.exports = {
   // Deployment of the whole system (operator side)
   deploy,
@@ -38,10 +44,10 @@ module.exports = {
   utils,
 
   // Re-export commonly used functions for convenience
-  generateSecret: secret.generateSecret,
-  createSmartAccount: identity.createSmartAccount,
-  registerUser: identity.registerUser,
-  generateProof: zkp.generateRegistrationProof,
-  getUserOpHash: userOp.getUserOpHash,
-  packUserOp: userOp.packUserOp,
+  generateSecret,
+  createSmartAccount,
+  registerUser,
+  generateProof,
+  getUserOpHash,
+  packUserOp,
 };

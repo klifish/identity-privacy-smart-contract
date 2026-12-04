@@ -228,10 +228,7 @@ class ZKPClient {
     };
 
     // Generate proof
-    const t0 = Date.now();
-    console.log('[zkp] fullProve start', { wasmPath, zkeyPath, leaves: leaves.length });
     const { proof, publicSignals } = await snarkjs.groth16.fullProve(input, wasmPath, zkeyPath);
-    console.log('[zkp] fullProve done', { ms: Date.now() - t0 });
 
     // Export to Solidity format
     const { pA, pB, pC, pubSignals } = await groth16ExportSolidityCallData(proof, publicSignals);

@@ -9,7 +9,6 @@ if (!process.env.API_URL && process.env.API_KEY) {
 // require("@nomiclabs/hardhat-ethers");
 require("@nomicfoundation/hardhat-ethers");
 require("@nomicfoundation/hardhat-chai-matchers");
-require("@nomicfoundation/hardhat-ignition-ethers");
 
 const { API_URL, PRIVATE_KEY } = process.env;
 

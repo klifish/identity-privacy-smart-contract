@@ -5,19 +5,30 @@ An SDK for privacy-preserving identity management, built on zero-knowledge proof
 ## Installation
 
 ```bash
-# From npm (once published)
-npm install identity-privacy-sdk
+npm install identity-privacy-sdk ethers
+```
 
-# Or from a local checkout, after npm run build there has fetched the circuit files (see Circuit files)
-npm install /path/to/identity-privacy-smart-contract
+The SDK needs Node.js 18 or later. `ethers` (version 6) is a peer dependency: the SDK uses your project's copy, so your signers and providers work with it. The package contains the circuit files of the Amoy deployment (about 15 MB), so proofs need no further setup in Node.js.
 
-# Or with npm link (development)
+The package is not on npm yet. Until it is, install it from GitHub, from a tarball, or with `npm link`:
+
+```bash
+# From GitHub, at a branch, tag or commit; npm fetches the circuit files while installing
+npm install github:klifish/identity-privacy-smart-contract#<ref> ethers
+
+# From a tarball made in a checkout
 cd /path/to/identity-privacy-smart-contract
-npm run build
-npm link
-
+npm install        # also fetches the circuit files (see Circuit files)
+npm pack           # writes identity-privacy-sdk-<version>.tgz
 cd /path/to/your-project
-npm link identity-privacy-sdk
+npm install /path/to/identity-privacy-sdk-<version>.tgz
+
+# With npm link, to use a checkout as it is (development)
+cd /path/to/identity-privacy-smart-contract
+npm install
+npm link
+cd /path/to/your-project
+npm link identity-privacy-sdk      # npm unlink identity-privacy-sdk removes the link
 ```
 
 ## Quick start
@@ -30,7 +41,13 @@ const { generateSecret } = require('identity-privacy-sdk/secret');
 const { IdentityClient } = require('identity-privacy-sdk/identity');
 const { UserOpClient } = require('identity-privacy-sdk/userOp');
 const { ZKPClient } = require('identity-privacy-sdk/zkp');
+
+// From an ES module
+import sdk from 'identity-privacy-sdk';
+import { ZKPClient } from 'identity-privacy-sdk/zkp';
 ```
+
+The modules are `secret`, `identity`, `userOp`, `zkp`, `contracts`, `utils` and `deploy`; each is also an entry point of its own. The package includes TypeScript declarations.
 
 ## Member secrets
 
@@ -384,32 +401,16 @@ async function sendUserOp(signer, operator, identityClient, secret) {
 
 ## Publishing to npm
 
+The package contains `src/`, the six circuit files of the Amoy deployment, `deployments/amoy.json`, this file, README.md and CHANGELOG.md (see `files` in package.json). `npm pack` and `npm publish` run `npm run build` first (the `prepare` script). Publish only when it reports the setup of the Amoy deployment for both circuits: after `circuit:new-setup`, the package would carry files that the deployed verifiers reject.
+
 ```bash
-# 1. Log in to npm
+npm pack --dry-run   # the files the package would contain
+npm version minor    # before 1.0.0: minor for a breaking change, patch otherwise; commits and tags
 npm login
-
-# 2. Bump the version
-npm version patch  # or minor, major
-
-# 3. Publish
-npm publish
-
-# 4. Publish a scoped package (e.g. @your-org/identity-privacy-sdk)
-npm publish --access public
+npm publish          # a scoped name (e.g. @your-org/identity-privacy-sdk) also needs --access public
 ```
 
-## Local development
-
-```bash
-# In the SDK directory
-npm link
-
-# In the project that uses the SDK
-npm link identity-privacy-sdk
-
-# Remove the link
-npm unlink identity-privacy-sdk
-```
+CHANGELOG.md keeps the changes under the coming version, marked "(unreleased)"; replace that mark with the date when publishing.
 
 ## Circuit files
 
@@ -442,7 +443,7 @@ The Amoy deployment rejects proofs made with the new setup, and `npm run build` 
 
 ## Tests
 
-The tests use Mocha and run on Hardhat's in-process network, so no node needs to be running. Tests that generate proofs need the circuit files in `build/circuits`, matching the verifiers in `contracts/`: run `npm run build` first (see Circuit files). The contract tests read `MERKLE_TREE_LEVEL` from `.env` (see `.env.example`).
+The tests use Mocha and run on Hardhat's in-process network, so no node needs to be running. Tests that generate proofs need the circuit files in `build/circuits`, matching the verifiers in `contracts/`: `npm install` builds them, as does `npm run build` (see Circuit files). Hardhat reads `.env` (see `.env.example`) for every command, the tests included: `API_KEY` (or `API_URL`) and `PRIVATE_KEY` must be set, though any well-formed values will do for the tests, and the contract tests read `MERKLE_TREE_LEVEL`.
 
 ```bash
 # All tests (contracts and SDK)
@@ -488,15 +489,16 @@ test/
 
 ## API reference
 
-For the full API, see the TypeScript declarations in `src/types/index.d.ts`.
+For the full API, see the TypeScript declarations in `src/types/`: one file per module, and `index.d.ts` for the package root.
 
 ## Dependencies
 
-- `ethers` ^6.0.0: Ethereum interaction
-- `snarkjs` ^0.7.5: zero-knowledge proofs
-- `circomlibjs` ^0.1.7: Circom cryptography library
+- `ethers` ^6 (peer dependency): Ethereum interaction
+- `snarkjs` ^0.7.5: Groth16 proofs
+- `circomlibjs` ^0.1.7: Pedersen and MiMC hashes
+- `ffjavascript` ^0.3.1: number and byte conversions
 - `fixed-merkle-tree` ^0.7.3: Merkle tree
 
 ## License
 
-ISC
+MIT. snarkjs, circomlibjs and ffjavascript are GPL-3.0, as is circomlib, whose templates the circuits use.
