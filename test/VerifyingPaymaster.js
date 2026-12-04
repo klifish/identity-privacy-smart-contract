@@ -1,260 +1,109 @@
+// What the operator's signature commits the VerifyingPaymaster to: it pays for the operation it was
+// signed for, within the signed time range, and nothing else. The contract is the unmodified v0.7
+// sample; Runner.js and Deploy.js run sponsored operations through the EntryPoint end to end.
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
-const circomlibjs = require("circomlibjs");
-const ffjavascript = require("ffjavascript");
-const merkleTree = require('fixed-merkle-tree');
-const { setupHasher, hashLeftRight } = require('../scripts/utilities/hasher');
-const { buildZeros } = require('../scripts/buildZeros');
-const utils = require('../scripts/utils');
-const path = require('path');
-const snarkjs = require("snarkjs");
-const { fillAndSign, packUserOp, fillSignAndPack, simulateValidation } = require('../scripts/userOp');
+const { EP_ARTIFACT, buildUserOp, sponsorUserOp } = require("./testutils");
 
-const SEED = "mimcsponge";
-const MOCK_VALID_UNTIL = '0x00000000deadbeef'
-const MOCK_VALID_AFTER = '0x0000000000001234'
+const PAYMASTER_ARTIFACT = "@account-abstraction/contracts/samples/VerifyingPaymaster.sol:VerifyingPaymaster";
+const coder = ethers.AbiCoder.defaultAbiCoder();
+const pack128 = (high, low) => ethers.concat([ethers.toBeHex(high, 16), ethers.toBeHex(low, 16)]);
+
+// Copy of `bytes` with `replacement` written at byte offset `at`. paymasterAndData is the paymaster
+// [0:20], its verification [20:36] and postOp [36:52] gas limits, abi.encode(validUntil, validAfter)
+// [52:116] and the signature.
+function overwrite(bytes, at, replacement) {
+    const copy = ethers.getBytesCopy(bytes);
+    copy.set(ethers.getBytes(replacement), at);
+    return ethers.hexlify(copy);
+}
 
 describe("VerifyingPaymaster", function () {
-    let offchainSigner;
+    let operator;   // the paymaster's verifying signer and owner
+    let other;
     let entryPoint;
-    let verifyingPaymasterFactory;
+    let paymaster;
 
-    const MERKLE_TREE_LEVEL = process.env.MERKLE_TREE_LEVEL
+    // The paymaster's answer to the EntryPoint, validationData = aggregator | validUntil << 160 |
+    // validAfter << 208. The EntryPoint reverts unless the aggregator is 0 (AA34) and the block time is
+    // within the range (AA32); validUntil 0 means no expiry.
+    async function verdict(op, at = paymaster) {
+        const [, data] = await at.connect(ethers.provider).validatePaymasterUserOp
+            .staticCall(op, ethers.ZeroHash, 0, { from: await entryPoint.getAddress() });
+        return {
+            signatureFailed: (data & ((1n << 160n) - 1n)) !== 0n,
+            validUntil: (data >> 160n) & ((1n << 48n) - 1n),
+            validAfter: data >> 208n,
+        };
+    }
+    // The paymaster checks only its own signature, so any sender will do.
+    const newOp = async () => buildUserOp(entryPoint, ethers.Wallet.createRandom().address, "0x1234");
 
-    let pedersen;
-    let babyjub;
-    let F
-
-    let hasher;
-    let RegisterVerifierContract;
-    let registerVerifier;
-
-    let RegistryContract;
-    let registry
-
-    let HasherContract;
-    let hasherOnChain;
-
-    let leafToInsert;
-    let treeOffChain;
-
-    before(async function () {
-        offchainSigner = (await ethers.getSigners())[0];
-
-        hasher = await setupHasher();
-        RegisterVerifierContract = await ethers.getContractFactory("RegisterGroth16Verifier");
-        RegistryContract = await ethers.getContractFactory("MerkleRegistry")
-        pedersen = await circomlibjs.buildPedersenHash();
-        babyjub = await circomlibjs.buildBabyjub();
-        F = babyjub.F;
-
-        const signers = await ethers.getSigners();
-        const signer0 = signers[0];
-        address0 = "0xECc88Cc6a3c93AD477C6b72A486C14653803D044";
-
-        const secret = "hello world"
-        const secretBuff = (new TextEncoder()).encode(secret)
-        const secretBigInt = ffjavascript.utils.leBuff2int(secretBuff)
-
-        const nullifier = 0n;
-
-        const src = [address0, secretBigInt, nullifier]
-        leaf = await utils.pedersenHashMultipleInputs(src)
-
-        const hP = babyjub.unpackPoint(leaf);
-        hp1 = F.toObject(hP[1])
-        leafToInsert = hp1;
+    before(async () => {
+        [operator, other] = await ethers.getSigners();
+        entryPoint = await (await ethers.getContractFactory(EP_ARTIFACT)).deploy();
+        paymaster = await (await ethers.getContractFactory(PAYMASTER_ARTIFACT)).deploy(entryPoint, operator.address);
     });
 
-    it("Should deploy a hasher on chain", async () => {
-        const signers = await ethers.getSigners();
-        const signer = signers[0];
-
-        const bytecode = circomlibjs.mimcSpongecontract.createCode(SEED, 220);
-        const abi = circomlibjs.mimcSpongecontract.abi;
-        HasherContract = new ethers.ContractFactory(
-            abi,
-            bytecode,
-            signer
-        );
-
-        hasherOnChain = await HasherContract.deploy();
-
-        const contractAddress = await hasherOnChain.getAddress();
-        expect(contractAddress).to.be.properAddress;
-
+    it("accepts an operation its verifying signer sponsored", async () => {
+        expect(await verdict(await sponsorUserOp(paymaster, operator, await newOp())))
+            .to.deep.equal({ signatureFailed: false, validUntil: 0n, validAfter: 0n });
     });
 
-    it('Should deploy RegisterVerifier smart contract', async function () {
-        registerVerifier = await RegisterVerifierContract.deploy();
-        const contractAddress = await registerVerifier.getAddress();
-
-        expect(contractAddress).to.be.properAddress;
+    it("rejects a sponsorship signed by another key", async () => {
+        expect((await verdict(await sponsorUserOp(paymaster, other, await newOp()))).signatureFailed).to.equal(true);
     });
 
-    it('Should deploy the Registry smart contract', async function () {
-        const hasherOnChainAddress = await hasherOnChain.getAddress();
-        const verifierAddress = await registerVerifier.getAddress();
-        registry = await RegistryContract.deploy(MERKLE_TREE_LEVEL, hasherOnChainAddress, verifierAddress);
+    it("rejects the signature once any field of the operation changes", async () => {
+        const sponsored = await sponsorUserOp(paymaster, operator, await newOp());
+        expect((await verdict(sponsored)).signatureFailed).to.equal(false);
 
-        const registryAddress = await registry.getAddress();
-        expect(registryAddress).to.be.properAddress;
-        const levels = await registry.getLevels();
-        expect(levels).to.equal(MERKLE_TREE_LEVEL);
-    })
-
-    it("Should deploy the EntryPoint", async () => {
-        const EntryPointFactoryContract = await ethers.getContractFactory("EntryPointFactory");
-        entryPointFactory = await EntryPointFactoryContract.deploy();
-
-        await entryPointFactory.deployEntryPoint();
-
-        const filter = entryPointFactory.filters.EntryPointDeployed();
-        const events = await entryPointFactory.queryFilter(filter);
-
-        entryPointAddress = events[0].args.entryPointAddress;
-        entryPoint = await ethers.getContractAt("EntryPoint", entryPointAddress);
-
-        expect(events.length).to.be.equal(1);
-        expect(events[0].args.entryPointAddress).to.be.a.properAddress;
-
-    });
-
-    it("Should deploy the RunnerFactory", async () => {
-        const RunnerFactoryContract = await ethers.getContractFactory("RunnerFactory");
-        const registryAddress = await registry.getAddress()
-        runnerFactory = await RunnerFactoryContract.deploy(await entryPoint.getAddress(), registryAddress);
-
-        const runnerFactoryAddress = await runnerFactory.getAddress();
-        expect(runnerFactoryAddress).to.be.a.properAddress;
-
-        const runnerImplementationAddress = await runnerFactory.runnerImplementation();
-        expect(runnerImplementationAddress).to.be.a.properAddress;
-    });
-
-    it("Should create a new Runner by admin", async () => {
-        const runnerFactoryAddress = await runnerFactory.getAddress();
-        await runnerFactory.createAccount();
-
-
-        const filter = runnerFactory.filters.RunnerCreated();
-        const events = await runnerFactory.queryFilter(filter);
-
-        if (events.length === 0) {
-            console.log("No RunnerCreated event found");
-            return;
+        const changes = {
+            sender: { sender: other.address },
+            nonce: { nonce: sponsored.nonce + 1n },
+            initCode: { initCode: ethers.concat([other.address, "0x1234"]) },
+            callData: { callData: "0x5678" },
+            accountGasLimits: { accountGasLimits: pack128(2_000_000, 200_000) },
+            preVerificationGas: { preVerificationGas: 60_000 },
+            gasFees: { gasFees: pack128(2_000_000_000, 20_000_000_000) },
+            "paymaster verification gas limit": { paymasterAndData: overwrite(sponsored.paymasterAndData, 20, ethers.toBeHex(200_000, 16)) },
+            "paymaster postOp gas limit": { paymasterAndData: overwrite(sponsored.paymasterAndData, 36, ethers.toBeHex(50_000, 16)) },
+        };
+        for (const [field, change] of Object.entries(changes)) {
+            expect((await verdict({ ...sponsored, ...change })).signatureFailed, field).to.equal(true);
         }
-
-        const latestEvent = events[events.length - 1];
-
-        const runnerAddress = latestEvent.args.runnerAddress;
-        const RunnerContract = await ethers.getContractFactory("Runner");
-        runner = RunnerContract.attach(runnerAddress);
-
-        const entryPointAddress = await runner.entryPoint();
-        expect(entryPointAddress).to.be.equal(entryPoint);
-
-        const registryAddress = await runner.registry();
-        expect(registryAddress).to.be.equal(await registry.getAddress());
-
-        const owner = await runner.owner();
-        expect(owner).to.be.equal(runnerFactoryAddress);
     });
 
-
-    it("Should deploy the VerifyingPaymaster", async function () {
-        const VerifyingPaymasterFactoryContract = await ethers.getContractFactory("VerifyingPaymasterFactory");
-        verifyingPaymasterFactory = await VerifyingPaymasterFactoryContract.deploy();
-        const tx = await verifyingPaymasterFactory.deployVerifyingPaymaster(await entryPoint.getAddress(), await offchainSigner.getAddress());
-        await tx.wait();
-
-        const filter = verifyingPaymasterFactory.filters.VerifyingPaymasterDeployed();
-        const events = await verifyingPaymasterFactory.queryFilter(filter);
-        verifyingPaymaster = await ethers.getContractAt("VerifyingPaymaster", events[0].args.verifyingPaymasterAddress);
-
-        const entryPointAddress = await verifyingPaymaster.entryPoint();
-        expect(entryPointAddress).to.be.equal(await entryPoint.getAddress());
+    it("rejects a sponsorship made for another paymaster with the same signer", async () => {
+        const second = await (await ethers.getContractFactory(PAYMASTER_ARTIFACT)).deploy(entryPoint, operator.address);
+        const sponsored = await sponsorUserOp(paymaster, operator, await newOp());
+        const moved = { ...sponsored, paymasterAndData: overwrite(sponsored.paymasterAndData, 0, await second.getAddress()) };
+        expect((await verdict(moved, second)).signatureFailed).to.equal(true);
     });
 
-    it("Should deposit to the entry point", async function () {
+    it("hands the signed time range to the EntryPoint and rejects a changed one", async () => {
+        const now = (await ethers.provider.getBlock("latest")).timestamp;
+        const range = { validUntil: now + 3600, validAfter: now };
+        const sponsored = await sponsorUserOp(paymaster, operator, await newOp(), range);
+        expect(await verdict(sponsored)).to.deep.equal({
+            signatureFailed: false, validUntil: BigInt(range.validUntil), validAfter: BigInt(range.validAfter),
+        });
+
+        const extended = coder.encode(["uint48", "uint48"], [range.validUntil + 86_400, range.validAfter]);
+        expect((await verdict({ ...sponsored, paymasterAndData: overwrite(sponsored.paymasterAndData, 52, extended) })).signatureFailed)
+            .to.equal(true);
+    });
+
+    // The deployment deploys the paymaster from the operator's address. A paymaster deployed through
+    // a contract is owned by that contract, which then has to be able to withdraw.
+    it("lets only its owner withdraw the deposit", async () => {
         const amount = ethers.parseEther("1");
+        await (await paymaster.deposit({ value: amount })).wait();
+        expect(await paymaster.owner()).to.equal(operator.address);
 
-        const tx = await verifyingPaymaster.deposit({ value: amount });
-        await tx.wait();
-
-        const balance = await verifyingPaymaster.getDeposit();
-        expect(balance).to.be.equal(amount);
-
-
-    });
-
-    it("Should add stake to the entry point", async function () {
-        const amount = ethers.parseEther("1");
-
-        let tx = await entryPoint.addStake(10, { value: amount });
-        await tx.wait();
-
-        tx = await verifyingPaymasterFactory.addStake(10, { value: amount });
-        await tx.wait();
-
-    });
-
-    it("succeed with valid signature", async function () {
-
-
-        // const userOp1 = await fillAndSign({
-        //     sender: await runner.getAddress(),
-        //     paymaster: await verifyingPaymaster.getAddress(),
-        //     paymasterData: ethers.concat(
-        //         [ethers.AbiCoder.defaultAbiCoder().encode(['uint48', 'uint48'], [MOCK_VALID_UNTIL, MOCK_VALID_AFTER]), '0x' + '00'.repeat(65)])
-        // }, offchainSigner, entryPoint);
-
-        // console.log("packUserOp(userOp1):", packUserOp(userOp1));
-
-        // const hash = await verifyingPaymaster.getHash(packUserOp(userOp1), MOCK_VALID_UNTIL, MOCK_VALID_AFTER)
-        // const sig = await offchainSigner.signMessage(ethers.toBeHex(hash))
-        // const userOp = await fillSignAndPack({
-        //     ...userOp1,
-        //     paymaster: await verifyingPaymaster.getAddress(),
-        //     paymasterData: ethers.concat([ethers.AbiCoder.defaultAbiCoder().encode(['uint48', 'uint48'], [MOCK_VALID_UNTIL, MOCK_VALID_AFTER]), sig])
-        // }, offchainSigner, entryPoint)
-
-        // const res = await simulateValidation(userOp, await entryPoint.getAddress())
-
-        let userOp = {
-            sender: '0x9Bd7561782e1BC4BE0fD72BED1591B804a971869',
-            nonce: 0n,
-            initCode: "0x",
-            callData: '0xb61d27f600000000000000000000000059d0d591b90ac342752ea7872d52cdc3c573ab71000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000600000000000000000000000000000000000000000000000000000000000000004d09de08a00000000000000000000000000000000000000000000000000000000',
-            callGasLimit: '0x7A1200',
-            verificationGasLimit: '0x927C0',
-            preVerificationGas: '0x15F90',
-            maxFeePerGas: '0x956703D00',
-            maxPriorityFeePerGas: '0x13AB668000',
-            paymaster: await verifyingPaymaster.getAddress(),
-            paymasterData: '0x00000000000000000000000000000000000000000000000000000000deadbeef00000000000000000000000000000000000000000000000000000000000012342fb8d9cc1a555daa244a27a84abe7bc499384f3aa6e859d5cb068a6d8b5783dc7612ba676bfed7eeea09358b5b0e64718586738ab49279b721c80920f63357b01b',
-            paymasterVerificationGasLimit: '0x927C0',
-            paymasterPostOpGasLimit: '0x927C0',
-            signature: '0x0c64a5dc4b518972b10b6e34a1953de7aa6130377639213faa56946b6936673619a3fbe56dfe829c998b889c2d49cd4c88338f00ec1c68475385134ec070126902370fec3a7964b960bf10bcd9038f25f14747d0d56fad15ad532fa6ac896d902598d9c25326c1a663917de1e92a73ed7297b39e44ec3aff522938817d81909825f87f44c8573370ada1d3f4177dc372ee19c279e0b356b333b0bf83c0637e9e2b9d10511f78d8764a0e9eed8d90b9e22037f09f6ed328337a2a8e9e897025a41e075dab7c0cbb4f7250a7a37ac4c6cd060f35dad70f182a3ecab8028a6c411a19f0f1637129ceb3205e78a1369404b3fb3f1d82a6882c021ada430c1a15c7bc10420954d7b180d86960107c39156ba484c5fd3af2e7baad1740b54aa58e4435000000000000000000000000000000000000000000000000000000003ade68b1'
-        }
-
-        let packedUserOp = packUserOp(userOp);
-        const hash = await verifyingPaymaster.getHash(packedUserOp, MOCK_VALID_UNTIL, MOCK_VALID_AFTER);
-        console.log("hash:", BigInt(hash));
-
-        const sig = await offchainSigner.signMessage(ethers.getBytes(hash))
-        console.log("sig:", BigInt(sig));
-        const recoveredAddress = ethers.verifyMessage(ethers.getBytes(hash), sig);
-        console.log("recoveredAddress:", recoveredAddress);
-
-        userOp.paymasterData = ethers.concat([ethers.AbiCoder.defaultAbiCoder().encode(['uint48', 'uint48'], [MOCK_VALID_UNTIL, MOCK_VALID_AFTER]), sig]);
-        console.log("paymasterData", userOp.paymasterData);
-
-        packedUserOp = packUserOp(userOp);
-
-        const valid = await verifyingPaymaster.validatePaymasterUserOpKun(packedUserOp, "0x0000000000000000000000000000000000000000000000000000000000000000", 0)
-        // console.log("valid:", valid);
-
-
+        await expect(paymaster.connect(other).withdrawTo(other.address, amount))
+            .to.be.revertedWithCustomError(paymaster, "OwnableUnauthorizedAccount");
+        await expect(paymaster.withdrawTo(operator.address, amount)).to.changeEtherBalance(operator, amount);
+        expect(await paymaster.getDeposit()).to.equal(0n);
     });
 });

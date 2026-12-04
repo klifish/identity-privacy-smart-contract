@@ -49,8 +49,9 @@
     "url": "https://github.com/klifish/identity-privacy-smart-contract.git"
   },
   "scripts": {
-    "test": "npm run test:sdk",
-    "test:sdk": "npm run test:utils && npm run test:identity && npm run test:userOp && npm run test:contracts",
+    "test": "npx hardhat test",
+    "test:sdk": "npm run test:utils && npm run test:identity && npm run test:userOp && npm run test:zkp && npm run test:contracts",
+    "test:zkp": "npx hardhat test test/sdk/zkp.test.js",
     "test:utils": "npx hardhat test test/sdk/utils.test.js",
     "test:identity": "npx hardhat test test/sdk/identity.test.js",
     "test:userOp": "npx hardhat test test/sdk/userOp.test.js",

@@ -83,9 +83,9 @@ async function buildUserOp(entryPoint, sender, callData, nonceKey = 0n, override
 // maxPriorityFeePerGas = maxFeePerGas = 0: the account pays nothing, the submitter pays their own transaction.
 const NO_FEES = ethers.ZeroHash;
 
-// VerifyingPaymaster: `signer` (its verifying signer) signs the operation's hash; the paymaster pays the gas.
-async function sponsorUserOp(paymaster, signer, op) {
-    const [validUntil, validAfter] = [0, 0];
+// VerifyingPaymaster: `signer` (its verifying signer) signs the operation's hash; the paymaster pays
+// the gas. validUntil 0 means no expiry.
+async function sponsorUserOp(paymaster, signer, op, { validUntil = 0, validAfter = 0 } = {}) {
     const limits = ethers.concat([await paymaster.getAddress(), ethers.toBeHex(100_000, 16), ethers.toBeHex(0, 16)]);
     const timeRange = coder.encode(["uint48", "uint48"], [validUntil, validAfter]);
     const hash = await paymaster.getHash({ ...op, paymasterAndData: ethers.concat([limits, timeRange]) }, validUntil, validAfter);

@@ -23,7 +23,8 @@ module.exports = {
       },
     },
   },
-  defaultNetwork: "localhost",
+  // in-process network: `npx hardhat test` needs no node; scripts name their network (--network)
+  defaultNetwork: "hardhat",
   networks: {
     hardhat: {},
     localhost: {
