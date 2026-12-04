@@ -77,7 +77,9 @@
     "build:circuit": "npm run build:circuit:compile && npm run build:circuit:info && npm run build:circuit:setup && npm run build:circuit:export:verificationkey && npm run build:circuit:export:solidityverifier",
     "build": "npm run build:circuit",
     "deploy:local": "npx hardhat run scripts/deploy/deploy.js --network localhost",
-    "deploy:amoy": "npx hardhat run scripts/deploy/deploy.js --network polygonAmoy"
+    "deploy:amoy": "npx hardhat run scripts/deploy/deploy.js --network polygonAmoy",
+    "smoke:local": "npx hardhat run scripts/deploy/smoke-test.js --network localhost",
+    "smoke:amoy": "npx hardhat run scripts/deploy/smoke-test.js --network polygonAmoy"
   },
   "author": "",
   "license": "ISC",
