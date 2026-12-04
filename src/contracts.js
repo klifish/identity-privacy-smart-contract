@@ -253,7 +253,7 @@ const ABIs = {
   ],
 
   VerifyingPaymaster: [
-    'function getHash(tuple(address sender, uint256 nonce, bytes callData, bytes32 accountGasLimits, bytes initCode, uint256 preVerificationGas, bytes32 gasFees, bytes paymasterAndData, bytes signature) userOp, uint48 validUntil, uint48 validAfter) external view returns (bytes32)',
+    'function getHash(tuple(address sender, uint256 nonce, bytes initCode, bytes callData, bytes32 accountGasLimits, uint256 preVerificationGas, bytes32 gasFees, bytes paymasterAndData, bytes signature) userOp, uint48 validUntil, uint48 validAfter) external view returns (bytes32)',
     'function deposit() external payable',
     'function getDeposit() external view returns (uint256)',
   ],

@@ -5,12 +5,14 @@
 const assert = require('assert');
 const path = require('path');
 const fs = require('fs');
+const { ethers } = require('ethers');
 const {
   ContractAddresses,
   createContractAddresses,
   ABIs,
   POLYGON_AMOY_ADDRESSES,
 } = require('../../src/contracts');
+const { artifactsFromDir } = require('../../src/deploy');
 
 describe('Contracts Module', function () {
   const testDeployedPath = path.join(__dirname, 'test-deployed.json');
@@ -225,6 +227,22 @@ describe('Contracts Module', function () {
         for (const item of abi) {
           assert.strictEqual(typeof item, 'string', `${name} items should be strings`);
         }
+      }
+    });
+
+    // A hand-written signature that differs from the contract (e.g. tuple fields in another order)
+    // has another selector, and every call through it reverts.
+    it('should match the compiled contracts, function by function and event by event', function () {
+      const artifacts = artifactsFromDir(path.join(__dirname, '..', '..', 'artifacts'));
+      for (const [name, abi] of Object.entries(ABIs)) {
+        const sdk = new ethers.Interface(abi);
+        const compiled = new ethers.Interface(artifacts(name).abi);
+        sdk.forEachFunction((fn) => {
+          assert.ok(compiled.getFunction(fn.selector), `${name}: ${fn.format('sighash')} is not in the contract`);
+        });
+        sdk.forEachEvent((event) => {
+          assert.ok(compiled.getEvent(event.topicHash), `${name}: event ${event.format('sighash')} is not in the contract`);
+        });
       }
     });
   });
