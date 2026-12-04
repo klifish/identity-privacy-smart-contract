@@ -28,6 +28,19 @@ const DefaultsForUserOp = {
 };
 
 /**
+ * A well-formed ECDSA signature (from a throwaway key) that stands in for the paymaster's
+ * signature while the gas is estimated. A signature that recovers no address, such as 65 zero
+ * bytes, makes the VerifyingPaymaster revert; a wrong signer only fails its check, which the
+ * estimate tolerates. It has the real signature's length, so preVerificationGas stays the same.
+ */
+const DUMMY_SIGNATURE = new ethers.SigningKey(ethers.id('identity-privacy-sdk dummy signer'))
+  .sign(ethers.id('gas estimate')).serialized;
+
+// VerifyingPaymaster data: abi.encode(validUntil, validAfter), then the signer's signature.
+const encodeTimeRange = (validUntil = 0, validAfter = 0) =>
+  ethers.AbiCoder.defaultAbiCoder().encode(['uint48', 'uint48'], [validUntil, validAfter]);
+
+/**
  * Fill missing UserOperation fields with defaults
  * @param {Object} op - Partial UserOperation
  * @param {Object} defaults - Default values (optional)
@@ -75,6 +88,48 @@ function packPaymasterData(paymaster, paymasterVerificationGasLimit, postOpGasLi
   ]);
 }
 
+// Whether the operation names a paymaster (the zero address counts as none).
+function hasPaymaster(userOp) {
+  return userOp.paymaster != null && userOp.paymaster !== '0x' && BigInt(userOp.paymaster) !== 0n;
+}
+
+// The initCode, given as such or as factory and factoryData (the v0.7 RPC fields).
+function initCodeOf(userOp) {
+  if (userOp.factory) return ethers.concat([userOp.factory, userOp.factoryData || '0x']);
+  return userOp.initCode || '0x';
+}
+
+/**
+ * The UserOperation in the form the v0.7 bundler RPC methods take (eth_sendUserOperation,
+ * eth_estimateUserOperationGas): numbers as hex quantities, the initCode as factory and
+ * factoryData, and the paymaster fields only when there is a paymaster. Fields that are not set
+ * are left out.
+ * @param {Object} userOp - UserOperation (unpacked fields)
+ * @returns {Object} - JSON-serializable RPC object
+ */
+function toRpcUserOp(userOp) {
+  const rpc = { sender: userOp.sender };
+  if (userOp.nonce != null) rpc.nonce = ethers.toQuantity(userOp.nonce);
+  const initCode = ethers.getBytes(initCodeOf(userOp));
+  if (initCode.length > 0) {
+    rpc.factory = ethers.getAddress(ethers.hexlify(initCode.slice(0, 20)));
+    rpc.factoryData = ethers.hexlify(initCode.slice(20));
+  }
+  rpc.callData = userOp.callData ?? '0x';
+  for (const key of ['callGasLimit', 'verificationGasLimit', 'preVerificationGas', 'maxFeePerGas', 'maxPriorityFeePerGas']) {
+    if (userOp[key] != null) rpc[key] = ethers.toQuantity(userOp[key]);
+  }
+  if (hasPaymaster(userOp)) {
+    rpc.paymaster = ethers.getAddress(userOp.paymaster);
+    for (const key of ['paymasterVerificationGasLimit', 'paymasterPostOpGasLimit']) {
+      if (userOp[key] != null) rpc[key] = ethers.toQuantity(userOp[key]);
+    }
+    rpc.paymasterData = userOp.paymasterData ?? '0x';
+  }
+  rpc.signature = userOp.signature ?? '0x';
+  return rpc;
+}
+
 /**
  * Pack UserOperation into EIP-4337 v0.7 format
  * @param {Object} userOp - UserOperation object
@@ -85,12 +140,12 @@ function packUserOp(userOp) {
   const gasFees = packAccountGasLimits(userOp.maxPriorityFeePerGas, userOp.maxFeePerGas);
 
   let paymasterAndData = '0x';
-  if (userOp.paymaster && userOp.paymaster.length >= 20 && userOp.paymaster !== ethers.ZeroAddress) {
+  if (hasPaymaster(userOp)) {
     paymasterAndData = packPaymasterData(
       userOp.paymaster,
       userOp.paymasterVerificationGasLimit,
       userOp.paymasterPostOpGasLimit,
-      userOp.paymasterData
+      userOp.paymasterData || '0x'
     );
   }
 
@@ -99,7 +154,7 @@ function packUserOp(userOp) {
     nonce: userOp.nonce,
     callData: userOp.callData,
     accountGasLimits,
-    initCode: userOp.initCode,
+    initCode: initCodeOf(userOp),
     preVerificationGas: userOp.preVerificationGas,
     gasFees,
     paymasterAndData,
@@ -179,33 +234,29 @@ function getCallData(dest, value, func) {
 }
 
 /**
- * Create a default UserOperation template
+ * A UserOperation template for `sender`. Gas limits and fees are left out for fillUserOp. With a
+ * paymaster, the paymaster data holds the time range and DUMMY_SIGNATURE; the paymaster's signer
+ * replaces it once the other fields are final.
  * @param {string} sender - Sender address
- * @param {string} paymaster - Paymaster address
- * @param {Object} options - Additional options
+ * @param {string} [paymaster] - VerifyingPaymaster address
+ * @param {Object} [options] - { validUntil, validAfter } for the paymaster data
  * @returns {Object} - UserOperation template
  */
 function getDefaultUserOp(sender, paymaster, options = {}) {
   const { validUntil = 0, validAfter = 0 } = options;
-
-  return {
-    sender,
-    callData: '0x',
-    callGasLimit: '0x7A1200',
-    verificationGasLimit: '0x186A0',
-    preVerificationGas: '0x25F90',
-    maxFeePerGas: '0x956703D00',
-    maxPriorityFeePerGas: '0x13AB668000',
-    paymasterVerificationGasLimit: '0x927C',
-    paymasterPostOpGasLimit: '0x927C0',
-    signature: '0x',
-    paymaster,
-    paymasterData: ethers.concat([
-      ethers.AbiCoder.defaultAbiCoder().encode(['uint48', 'uint48'], [validUntil, validAfter]),
-      '0x' + '00'.repeat(65),
-    ]),
-  };
+  const userOp = { sender, callData: '0x', signature: '0x' };
+  if (paymaster) {
+    userOp.paymaster = paymaster;
+    userOp.paymasterData = ethers.concat([encodeTimeRange(validUntil, validAfter), DUMMY_SIGNATURE]);
+  }
+  return userOp;
 }
+
+// The accounts of this system validate a proof that was pre-verified on chain
+// (preVerifySignature). The bundler's estimate runs before that and takes the shorter path, so the
+// verification gas gets a fixed addition; the other estimates get a percentage.
+const VERIFICATION_GAS_MARGIN = 50_000n;
+const withPercent = (value, percent) => (BigInt(value) * BigInt(percent)) / 100n;
 
 /**
  * UserOperation client for building and sending operations
@@ -214,16 +265,18 @@ class UserOpClient {
   /**
    * Create a UserOpClient
    * @param {Object} config - Configuration
-   * @param {string} config.rpcUrl - RPC endpoint
-   * @param {string} config.bundlerUrl - Bundler endpoint
-   * @param {string} config.entryPointAddress - EntryPoint contract address
-   * @param {number} config.chainId - Chain ID
+   * @param {string} [config.rpcUrl] - RPC endpoint
+   * @param {ethers.Provider} [config.provider] - Provider to use instead of rpcUrl
+   * @param {string} [config.bundlerUrl] - ERC-4337 bundler endpoint (Alchemy: the RPC URL)
+   * @param {string} config.entryPointAddress - EntryPoint (v0.7) address
+   * @param {number|bigint} config.chainId - Chain ID
    */
   constructor(config) {
-    this.provider = new ethers.JsonRpcProvider(config.rpcUrl);
+    this.provider = config.provider || new ethers.JsonRpcProvider(config.rpcUrl);
     this.bundlerUrl = config.bundlerUrl;
     this.entryPointAddress = config.entryPointAddress;
     this.chainId = config.chainId;
+    this.requestId = 0;
   }
 
   /**
@@ -245,7 +298,91 @@ class UserOpClient {
   }
 
   /**
-   * Fill UserOp with defaults and estimate gas
+   * Call a JSON-RPC method of the bundler
+   * @param {string} method - e.g. eth_sendUserOperation
+   * @param {Array} params - JSON-serializable (see toRpcUserOp)
+   * @returns {Promise<any>} - The result; a JSON-RPC error is thrown
+   */
+  async bundlerRequest(method, params) {
+    if (!this.bundlerUrl) {
+      throw new Error(`${method} needs a bundler: set bundlerUrl`);
+    }
+    const response = await fetch(this.bundlerUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: ++this.requestId, method, params }),
+    });
+    const text = await response.text();
+    let body;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      throw new Error(`Bundler error in ${method}: HTTP ${response.status} ${text.slice(0, 200)}`);
+    }
+    if (body.error) {
+      const data = body.error.data ? ` ${JSON.stringify(body.error.data)}` : '';
+      throw new Error(`Bundler error in ${method}: ${body.error.message || 'unknown error'}${data}`);
+    }
+    return body.result;
+  }
+
+  /**
+   * Current fees. The priority fee is the larger of the node's (eth_maxPriorityFeePerGas) and the
+   * minimum the bundler accepts (rundler_maxPriorityFeePerGas, on Alchemy's bundler), plus 10%.
+   * maxFeePerGas is twice the base fee plus the priority fee, so the operation stays valid while
+   * the base fee rises.
+   * @returns {Promise<{maxFeePerGas: bigint, maxPriorityFeePerGas: bigint}>}
+   */
+  async getFees() {
+    const [feeData, block] = await Promise.all([this.provider.getFeeData(), this.provider.getBlock('latest')]);
+    let priorityFee = feeData.maxPriorityFeePerGas ?? BigInt(DefaultsForUserOp.maxPriorityFeePerGas);
+    if (this.bundlerUrl) {
+      try {
+        const required = BigInt(await this.bundlerRequest('rundler_maxPriorityFeePerGas', []));
+        if (required > priorityFee) priorityFee = required;
+      } catch {
+        // another bundler: the node's priority fee has to do
+      }
+    }
+    priorityFee = withPercent(priorityFee, 110);
+    return { maxPriorityFeePerGas: priorityFee, maxFeePerGas: (block.baseFeePerGas ?? 0n) * 2n + priorityFee };
+  }
+
+  /**
+   * The bundler's gas estimate (eth_estimateUserOperationGas). The paymaster has not signed yet:
+   * its signature is replaced by DUMMY_SIGNATURE, after the time range of the paymaster data.
+   * @param {Object} userOp - UserOperation; its gas limits are ignored
+   * @returns {Promise<{callGasLimit: bigint, verificationGasLimit: bigint, preVerificationGas: bigint,
+   *   paymasterVerificationGasLimit?: bigint}>}
+   */
+  async estimateUserOperationGas(userOp) {
+    const op = { ...userOp };
+    for (const key of ['callGasLimit', 'verificationGasLimit', 'preVerificationGas', 'paymasterVerificationGasLimit']) {
+      delete op[key];
+    }
+    if (hasPaymaster(op)) {
+      const data = ethers.getBytes(op.paymasterData || '0x');
+      const timeRange = data.length >= 64 ? data.slice(0, 64) : encodeTimeRange();
+      op.paymasterData = ethers.concat([timeRange, DUMMY_SIGNATURE]);
+      op.paymasterPostOpGasLimit = op.paymasterPostOpGasLimit ?? DefaultsForUserOp.paymasterPostOpGasLimit;
+    }
+    const estimate = await this.bundlerRequest('eth_estimateUserOperationGas', [toRpcUserOp(op), this.entryPointAddress]);
+    const gas = {
+      callGasLimit: BigInt(estimate.callGasLimit),
+      verificationGasLimit: BigInt(estimate.verificationGasLimit),
+      preVerificationGas: BigInt(estimate.preVerificationGas),
+    };
+    if (estimate.paymasterVerificationGasLimit != null) {
+      gas.paymasterVerificationGasLimit = BigInt(estimate.paymasterVerificationGasLimit);
+    }
+    return gas;
+  }
+
+  /**
+   * Fill in the nonce, fees and gas limits that are not set. With a bundlerUrl the gas limits come
+   * from the bundler's estimate, with margins; without one, the node estimates the call and the
+   * other limits are defaults. Fill before the paymaster signs and before the proof is made: both
+   * cover these fields.
    * @param {Object} userOp - Partial UserOperation
    * @param {Object|string} [options] - Options (a string is taken as getNonceFunction, the former
    *   second parameter)
@@ -279,95 +416,90 @@ class UserOpClient {
       }
     }
 
-    // Estimate callGasLimit if not provided
-    if (op1.callGasLimit == null && op1.callData != null) {
-      const gasEstimated = await this.provider.estimateGas({
+    if (op1.maxFeePerGas == null || op1.maxPriorityFeePerGas == null) {
+      const fees = await this.getFees();
+      if (op1.maxPriorityFeePerGas == null) {
+        op1.maxPriorityFeePerGas = op1.maxFeePerGas == null || fees.maxPriorityFeePerGas <= BigInt(op1.maxFeePerGas)
+          ? fees.maxPriorityFeePerGas
+          : BigInt(op1.maxFeePerGas);
+      }
+      if (op1.maxFeePerGas == null) {
+        op1.maxFeePerGas = fees.maxFeePerGas - fees.maxPriorityFeePerGas + BigInt(op1.maxPriorityFeePerGas);
+      }
+    }
+
+    const paymaster = hasPaymaster(op1);
+    const missing = ['callGasLimit', 'verificationGasLimit', 'preVerificationGas'].some((key) => op1[key] == null)
+      || (paymaster && op1.paymasterVerificationGasLimit == null);
+    if (missing && this.bundlerUrl) {
+      const estimate = await this.estimateUserOperationGas(op1);
+      op1.verificationGasLimit ??= estimate.verificationGasLimit + VERIFICATION_GAS_MARGIN;
+      op1.callGasLimit ??= withPercent(estimate.callGasLimit, 120);
+      op1.preVerificationGas ??= withPercent(estimate.preVerificationGas, 110);
+      if (paymaster) {
+        op1.paymasterVerificationGasLimit ??= withPercent(estimate.paymasterVerificationGasLimit ?? 100_000n, 120);
+      }
+    } else if (op1.callGasLimit == null && op1.callData != null) {
+      // no bundler: the node estimates the call as the EntryPoint makes it
+      op1.callGasLimit = await this.provider.estimateGas({
         from: this.entryPointAddress,
         to: op1.sender,
         data: op1.callData,
       });
-      op1.callGasLimit = gasEstimated;
     }
-
-    // Set paymaster gas limits if paymaster is set
-    if (op1.paymaster != null) {
-      if (op1.paymasterVerificationGasLimit == null) {
-        op1.paymasterVerificationGasLimit = DefaultsForUserOp.paymasterVerificationGasLimit;
-      }
-      if (op1.paymasterPostOpGasLimit == null) {
-        op1.paymasterPostOpGasLimit = DefaultsForUserOp.paymasterPostOpGasLimit;
-      }
-    }
-
-    // Get gas prices if not provided
-    if (op1.maxFeePerGas == null) {
-      const block = await this.provider.getBlock('latest');
-      op1.maxFeePerGas =
-        block.baseFeePerGas + BigInt(op1.maxPriorityFeePerGas ?? DefaultsForUserOp.maxPriorityFeePerGas);
-    }
-
-    if (op1.maxPriorityFeePerGas == null) {
-      op1.maxPriorityFeePerGas = DefaultsForUserOp.maxPriorityFeePerGas;
+    if (paymaster) {
+      op1.paymasterVerificationGasLimit ??= DefaultsForUserOp.paymasterVerificationGasLimit;
+      op1.paymasterPostOpGasLimit ??= DefaultsForUserOp.paymasterPostOpGasLimit;
     }
 
     return fillUserOpDefaults(op1);
   }
 
   /**
-   * Send UserOperation to bundler
+   * Send a UserOperation to the bundler (eth_sendUserOperation with the v0.7 fields)
    * @param {Object} userOp - UserOperation to send
-   * @returns {Promise<Object>} - Bundler response
+   * @returns {Promise<{result: string}>} - result: the userOpHash
    */
   async sendUserOperation(userOp) {
-    const response = await fetch(this.bundlerUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        id: 1,
-        jsonrpc: '2.0',
-        method: 'eth_sendUserOperation',
-        params: [userOp, this.entryPointAddress],
-      }),
-    });
-
-    const data = await response.json();
-
-    if (data.error) {
-      throw new Error(`Bundler Error: ${data.error.message || 'Unknown error'}`);
-    }
-
-    return data;
+    const userOpHash = await this.bundlerRequest('eth_sendUserOperation', [toRpcUserOp(userOp), this.entryPointAddress]);
+    return { result: userOpHash };
   }
 
   /**
-   * Wait for UserOperation to be packed
+   * The bundler's receipt of a UserOperation (eth_getUserOperationReceipt), or null while it is not
+   * included. `success` is false if the execution failed: handleOps does not revert then.
+   * @param {string} userOpHash - UserOperation hash
+   * @returns {Promise<Object|null>}
+   */
+  async getUserOperationReceipt(userOpHash) {
+    return this.bundlerRequest('eth_getUserOperationReceipt', [userOpHash]);
+  }
+
+  /**
+   * Wait until the UserOperation is included and return its transaction hash. Throws if its
+   * execution failed (the error's `receipt` is the bundler's receipt), or after maxAttempts.
    * @param {string} userOpHash - UserOperation hash
    * @param {number} maxAttempts - Max retry attempts
    * @param {number} delayMs - Delay between retries
    * @returns {Promise<string>} - Transaction hash
    */
   async waitForUserOperation(userOpHash, maxAttempts = 20, delayMs = 3000) {
-    for (let i = 0; i < maxAttempts; i++) {
-      const response = await fetch(this.bundlerUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: 1,
-          jsonrpc: '2.0',
-          method: 'eth_getUserOperationByHash',
-          params: [userOpHash],
-        }),
-      });
-
-      const data = await response.json();
-      if (data.result && data.result.transactionHash) {
-        return data.result.transactionHash;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const receipt = await this.getUserOperationReceipt(userOpHash);
+      if (receipt) {
+        const transactionHash = receipt.receipt.transactionHash;
+        if (!receipt.success) {
+          const reason = receipt.reason && receipt.reason !== '0x' ? `: ${receipt.reason}` : '';
+          const error = new Error(`UserOperation ${userOpHash} was included (transaction ${transactionHash}) but its execution failed${reason}`);
+          error.receipt = receipt;
+          throw error;
+        }
+        return transactionHash;
       }
-
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
 
-    throw new Error('Timeout: UserOperation was not packed by bundler.');
+    throw new Error(`Timeout: UserOperation ${userOpHash} was not included after ${maxAttempts} attempts`);
   }
 }
 
@@ -382,11 +514,13 @@ function randomNonceKey() {
 
 module.exports = {
   randomNonceKey,
+  DUMMY_SIGNATURE,
   DefaultsForUserOp,
   fillUserOpDefaults,
   packAccountGasLimits,
   packPaymasterData,
   packUserOp,
+  toRpcUserOp,
   encodeUserOp,
   getUserOpHash,
   getCallData,

@@ -70,13 +70,13 @@ const { UserOpClient, getCallData, getDefaultUserOp, randomNonceKey } = require(
 
 // Create a client
 const userOpClient = new UserOpClient({
-  rpcUrl: 'https://polygon-amoy.g.alchemy.com/v2/YOUR_API_KEY',
-  bundlerUrl: 'https://polygon-amoy.g.alchemy.com/v2/YOUR_API_KEY',
+  rpcUrl: 'https://polygon-amoy.g.alchemy.com/v2/YOUR_API_KEY', // or provider: an ethers provider
+  bundlerUrl: 'https://polygon-amoy.g.alchemy.com/v2/YOUR_API_KEY', // Alchemy: the same URL
   entryPointAddress: '0x0000000071727De22E5E9d8BAf0edAc6f37da032',
   chainId: 80002,
 });
 
-// Create a default UserOperation
+// A template: the gas limits and fees are left to fillUserOp
 const userOp = getDefaultUserOp(senderAddress, paymasterAddress);
 
 // Set the call data
@@ -87,19 +87,22 @@ const callData = getCallData(
 );
 userOp.callData = callData;
 
-// Fill in the nonce and estimate gas
+// Fill in the nonce, the fees and the gas limits (the bundler's estimate, with margins)
 // For the shared Runner, use a random nonce key: with one nonce sequence for everyone, operations would replace each other
 const filledUserOp = await userOpClient.fillUserOp(userOp, { nonceKey: randomNonceKey() });
 
 // Compute the hash
 const hash = userOpClient.getUserOpHash(filledUserOp);
 
-// Send it to the bundler
+// Send it to the bundler (as the v0.7 RPC fields, see toRpcUserOp)
 const result = await userOpClient.sendUserOperation(filledUserOp);
 
-// Wait until it is included
+// Wait until it is included. Throws if its execution failed: handleOps does not revert then, so
+// inclusion alone is not success. getUserOperationReceipt returns the bundler's receipt.
 const txHash = await userOpClient.waitForUserOperation(result.result);
 ```
+
+Without a `bundlerUrl`, `fillUserOp` takes the fees from the node and has it estimate the call; the other gas limits are defaults.
 
 ### 3. ZKP: zero-knowledge proofs
 
@@ -266,13 +269,13 @@ The Runner is an account shared by all registered members. It does only the foll
 
 A contract called through the Runner sees the Runner as `msg.sender` for every member, so authorization that tells users apart must use proofs (as UserData does), not `msg.sender`.
 
-The proof is bound to the userOpHash, so generate it only once every other field of the UserOp, including the paymaster data, is final. The userOpHash does not cover the `signature` field, so there is no circular dependency.
+The order matters. The paymaster's signature covers the gas limits and fees, so the operator signs after `fillUserOp`. The proof is bound to the userOpHash, which covers the paymaster data, so it is generated last. The userOpHash does not cover the `signature` field, so there is no circular dependency. Leave that field empty: validation only checks the pre-verification record, and a longer field than at the gas estimate would need more preVerificationGas.
 
 ```javascript
 const sdk = require('identity-privacy-sdk');
 const { ethers } = require('ethers');
 
-async function sendUserOp(signer, identityClient, secret, nullifier) {
+async function sendUserOp(signer, operator, identityClient, secret, nullifier) {
   const userOpClient = new sdk.userOp.UserOpClient({
     rpcUrl: process.env.API_URL,
     bundlerUrl: process.env.BUNDLER_URL,
@@ -285,11 +288,18 @@ async function sendUserOp(signer, identityClient, secret, nullifier) {
   const iface = new ethers.Interface(['function increment()']);
   userOp.callData = sdk.userOp.getCallData(counterAddress, 0, iface.encodeFunctionData('increment'));
 
-  // 2. Fill in the nonce and gas; the Runner is shared, so use a new random nonce key every time
+  // 2. Fill in the nonce, fees and gas; the Runner is shared, so use a new random nonce key every time
   const filledOp = await userOpClient.fillUserOp(userOp, { nonceKey: sdk.userOp.randomNonceKey() });
-  // (with the VerifyingPaymaster, add the paymaster signature here)
 
-  // 3. Registration proof for this userOpHash
+  // 3. The paymaster's signer (the operator, on its server) signs the operation and its time range
+  const validUntil = Math.floor(Date.now() / 1000) + 3600;
+  const timeRange = ethers.AbiCoder.defaultAbiCoder().encode(['uint48', 'uint48'], [validUntil, 0]);
+  const paymaster = new ethers.Contract(paymasterAddress, sdk.contracts.ABIs.VerifyingPaymaster, operator);
+  const paymasterHash = await paymaster.getHash(
+    sdk.userOp.packUserOp({ ...filledOp, paymasterData: timeRange }), validUntil, 0);
+  filledOp.paymasterData = ethers.concat([timeRange, await operator.signMessage(ethers.getBytes(paymasterHash))]);
+
+  // 4. Registration proof for this userOpHash
   const userOpHash = userOpClient.getUserOpHash(filledOp);
   const zkpClient = new sdk.zkp.ZKPClient({ circuitsPath: './build/circuits' });
   const { proof } = await zkpClient.generateRegistrationProof({
@@ -299,16 +309,15 @@ async function sendUserOp(signer, identityClient, secret, nullifier) {
     message: sdk.zkp.messageFromHash(userOpHash),
   });
 
-  // 4. Pre-verify: anyone may submit this, but it is valid for this one userOpHash only
+  // 5. Pre-verify: anyone may submit this, but it is valid for this one userOpHash only
   const runner = new ethers.Contract(runnerAddress, sdk.contracts.ABIs.Runner, signer);
   await (await runner.preVerifySignature(proof, userOpHash)).wait();
 
-  // 5. Send (validation only checks the pre-verification record; the signature field may carry the proof or stay empty)
-  filledOp.signature = proof;
+  // 6. Send, with the signature field left empty
   const result = await userOpClient.sendUserOperation(filledOp);
   console.log('UserOp hash:', result.result);
 
-  // Wait for the confirmation
+  // Wait until it is included; throws if its execution failed
   const txHash = await userOpClient.waitForUserOperation(result.result);
   console.log('Transaction hash:', txHash);
 }
@@ -369,7 +378,8 @@ test/
 ├── sdk/
 │   ├── utils.test.js        # helpers (bitsToNum, computePedersenHash, etc.)
 │   ├── identity.test.js     # identity module (calculateLeaf, IdentityClient)
-│   ├── userOp.test.js       # UserOp (packUserOp, getUserOpHash, etc.)
+│   ├── userOp.test.js       # UserOp (packUserOp, toRpcUserOp, getUserOpHash, etc.)
+│   ├── userOpClient.test.js # UserOpClient through a local stand-in bundler that runs handleOps
 │   ├── zkp.test.js          # proofs (registration, commitment, message required)
 │   └── contracts.test.js    # contracts module (ContractAddresses, ABIs)
 ├── simulation/UserData.js   # the UserData contract
@@ -381,7 +391,7 @@ test/
 
 - **Utils**: bit operations, Pedersen hashes, address conversion, etc.
 - **Identity**: Merkle leaf computation, client creation
-- **UserOp**: UserOperation packing, hashing, encoding
+- **UserOp**: UserOperation packing, hashing, encoding, the v0.7 RPC fields; the client fills, sends and follows a sponsored Runner operation through a stand-in bundler, and reports failed executions and bundler errors
 - **ZKP**: proofs are generated and verified locally; with a different message they fail verification
 - **Contracts**: address management; the ABIs are present and well-formed
 

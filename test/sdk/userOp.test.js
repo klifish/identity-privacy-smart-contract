@@ -9,11 +9,13 @@ const {
   packAccountGasLimits,
   packPaymasterData,
   packUserOp,
+  toRpcUserOp,
   encodeUserOp,
   getUserOpHash,
   getCallData,
   getDefaultUserOp,
   DefaultsForUserOp,
+  DUMMY_SIGNATURE,
 } = require('../../src/userOp');
 
 describe('UserOp Module', function () {
@@ -151,6 +153,67 @@ describe('UserOp Module', function () {
 
       assert.strictEqual(packed.paymasterAndData, '0x');
     });
+
+    it('should take factory and factoryData as the initCode', function () {
+      const factoryData = '0xabcdef';
+      const userOp = fillUserOpDefaults({ sender: testAddress, factory: testPaymaster, factoryData });
+
+      assert.strictEqual(packUserOp(userOp).initCode, ethers.concat([testPaymaster, factoryData]));
+    });
+  });
+
+  // eth_sendUserOperation and eth_estimateUserOperationGas take the v0.7 fields as JSON
+  describe('toRpcUserOp', function () {
+    const filled = () => fillUserOpDefaults({
+      sender: testAddress,
+      nonce: 7n,
+      callData: '0x1234',
+      callGasLimit: 100_000n,
+      verificationGasLimit: '0x186A0',
+      preVerificationGas: 50_000,
+      maxFeePerGas: 2_000_000_000n,
+      maxPriorityFeePerGas: 1_000_000_000n,
+      paymaster: testPaymaster,
+      paymasterVerificationGasLimit: 120_000n,
+      paymasterPostOpGasLimit: 0n,
+      paymasterData: '0xabcd',
+    });
+
+    it('should turn every number into a hex quantity, so the operation serializes as JSON', function () {
+      const rpc = JSON.parse(JSON.stringify(toRpcUserOp(filled())));
+
+      assert.deepStrictEqual(rpc, {
+        sender: testAddress,
+        nonce: '0x7',
+        callData: '0x1234',
+        callGasLimit: '0x186a0',
+        verificationGasLimit: '0x186a0',
+        preVerificationGas: '0xc350',
+        maxFeePerGas: '0x77359400',
+        maxPriorityFeePerGas: '0x3b9aca00',
+        paymaster: ethers.getAddress(testPaymaster),
+        paymasterVerificationGasLimit: '0x1d4c0',
+        paymasterPostOpGasLimit: '0x0',
+        paymasterData: '0xabcd',
+        signature: '0x',
+      });
+    });
+
+    it('should split the initCode into factory and factoryData', function () {
+      const rpc = toRpcUserOp({ ...filled(), initCode: ethers.concat([testPaymaster, '0xabcdef']) });
+
+      assert.strictEqual(rpc.factory, ethers.getAddress(testPaymaster));
+      assert.strictEqual(rpc.factoryData, '0xabcdef');
+      assert.strictEqual('initCode' in rpc, false);
+    });
+
+    it('should leave out the factory and paymaster fields when there is neither', function () {
+      const rpc = toRpcUserOp({ ...filled(), paymaster: ethers.ZeroAddress });
+
+      for (const key of ['factory', 'factoryData', 'paymaster', 'paymasterVerificationGasLimit', 'paymasterPostOpGasLimit', 'paymasterData']) {
+        assert.strictEqual(key in rpc, false, key);
+      }
+    });
   });
 
   describe('getUserOpHash', function () {
@@ -243,29 +306,35 @@ describe('UserOp Module', function () {
   });
 
   describe('getDefaultUserOp', function () {
-    it('should create a default UserOperation', function () {
+    it('should leave gas limits and fees to fillUserOp', function () {
       const userOp = getDefaultUserOp(testAddress, testPaymaster);
 
       assert.strictEqual(userOp.sender, testAddress);
       assert.strictEqual(userOp.paymaster, testPaymaster);
-      assert.strictEqual(typeof userOp.callGasLimit, 'string');
-      assert.strictEqual(typeof userOp.verificationGasLimit, 'string');
+      for (const key of ['callGasLimit', 'verificationGasLimit', 'preVerificationGas', 'maxFeePerGas', 'maxPriorityFeePerGas', 'paymasterVerificationGasLimit']) {
+        assert.strictEqual(userOp[key], undefined, key);
+      }
     });
 
-    it('should include paymaster data', function () {
-      const userOp = getDefaultUserOp(testAddress, testPaymaster);
+    // 65 zero bytes recover no address, so the paymaster would revert while the gas is estimated
+    it('should hold the time range and a well-formed dummy signature in the paymaster data', function () {
+      const userOp = getDefaultUserOp(testAddress, testPaymaster, { validUntil: 1000000, validAfter: 500000 });
+      const data = ethers.getBytes(userOp.paymasterData);
 
-      assert.strictEqual(typeof userOp.paymasterData, 'string');
-      assert.strictEqual(userOp.paymasterData.startsWith('0x'), true);
+      assert.strictEqual(data.length, 64 + 65);
+      assert.deepStrictEqual(
+        ethers.AbiCoder.defaultAbiCoder().decode(['uint48', 'uint48'], data.slice(0, 64)).toArray(),
+        [1000000n, 500000n]
+      );
+      assert.strictEqual(ethers.hexlify(data.slice(64)), DUMMY_SIGNATURE);
+      assert.ok(ethers.recoverAddress(ethers.ZeroHash, DUMMY_SIGNATURE), 'recovers an address');
     });
 
-    it('should accept validity options', function () {
-      const userOp = getDefaultUserOp(testAddress, testPaymaster, {
-        validUntil: 1000000,
-        validAfter: 500000,
-      });
+    it('should leave out the paymaster fields without a paymaster', function () {
+      const userOp = getDefaultUserOp(testAddress);
 
-      assert.strictEqual(userOp.sender, testAddress);
+      assert.strictEqual(userOp.paymaster, undefined);
+      assert.strictEqual(userOp.paymasterData, undefined);
     });
   });
 

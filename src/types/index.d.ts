@@ -95,6 +95,9 @@ export interface UserOperation {
   sender: string;
   nonce: number | bigint | string;
   initCode: string;
+  /** Instead of initCode: the v0.7 RPC form, initCode = factory + factoryData */
+  factory?: string;
+  factoryData?: string;
   callData: string;
   callGasLimit: number | bigint | string;
   verificationGasLimit: number | bigint | string;
@@ -121,10 +124,31 @@ export interface PackedUserOperation {
 }
 
 export interface UserOpClientConfig {
-  rpcUrl: string;
-  bundlerUrl: string;
+  /** RPC endpoint (or pass provider) */
+  rpcUrl?: string;
+  /** Provider to use instead of rpcUrl */
+  provider?: ethers.Provider;
+  /** ERC-4337 bundler endpoint (with Alchemy, the RPC URL) */
+  bundlerUrl?: string;
+  /** EntryPoint v0.7 */
   entryPointAddress: string;
-  chainId: number;
+  chainId: number | bigint;
+}
+
+/** The bundler's receipt (eth_getUserOperationReceipt) */
+export interface UserOperationReceipt {
+  userOpHash: string;
+  entryPoint: string;
+  sender: string;
+  nonce: string;
+  paymaster?: string;
+  actualGasCost: string;
+  actualGasUsed: string;
+  /** false if the execution failed: handleOps does not revert then */
+  success: boolean;
+  reason: string;
+  logs: unknown[];
+  receipt: { transactionHash: string; [key: string]: unknown };
 }
 
 export declare class UserOpClient {
@@ -136,19 +160,43 @@ export declare class UserOpClient {
   /** Pack a UserOperation */
   packUserOp(userOp: UserOperation): PackedUserOperation;
 
+  /** Call a JSON-RPC method of the bundler; a JSON-RPC error is thrown */
+  bundlerRequest(method: string, params: unknown[]): Promise<any>;
+
   /**
-   * Fill UserOp with defaults and estimate gas. For the shared Runner pass
-   * { nonceKey: randomNonceKey() }. A string is taken as getNonceFunction (the former parameter).
+   * Current fees: the larger of the node's and the bundler's priority fee, plus 10%;
+   * maxFeePerGas = 2 x base fee + priority fee
+   */
+  getFees(): Promise<{ maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }>;
+
+  /** The bundler's gas estimate, with a dummy paymaster signature */
+  estimateUserOperationGas(userOp: Partial<UserOperation>): Promise<{
+    callGasLimit: bigint;
+    verificationGasLimit: bigint;
+    preVerificationGas: bigint;
+    paymasterVerificationGasLimit?: bigint;
+  }>;
+
+  /**
+   * Fill in the nonce, fees and gas limits that are not set (gas from the bundler's estimate when
+   * there is a bundlerUrl). For the shared Runner pass { nonceKey: randomNonceKey() }. A string is
+   * taken as getNonceFunction (the former parameter).
    */
   fillUserOp(
     userOp: Partial<UserOperation>,
     options?: { nonceKey?: bigint; getNonceFunction?: string } | string
   ): Promise<UserOperation>;
 
-  /** Send UserOperation to bundler */
+  /** Send a UserOperation to the bundler; result is the userOpHash */
   sendUserOperation(userOp: UserOperation): Promise<{ result: string }>;
 
-  /** Wait for UserOperation to be packed */
+  /** The bundler's receipt, or null while the operation is not included */
+  getUserOperationReceipt(userOpHash: string): Promise<UserOperationReceipt | null>;
+
+  /**
+   * Wait until the operation is included and return its transaction hash. Throws if its execution
+   * failed (the error's receipt property is the bundler's receipt).
+   */
   waitForUserOperation(
     userOpHash: string,
     maxAttempts?: number,
@@ -175,6 +223,15 @@ export declare function packPaymasterData(
 
 export declare function packUserOp(userOp: UserOperation): PackedUserOperation;
 
+/**
+ * The operation as v0.7 bundler RPC methods take it: hex quantities, factory and factoryData,
+ * paymaster fields only with a paymaster
+ */
+export declare function toRpcUserOp(userOp: Partial<UserOperation>): Record<string, string>;
+
+/** A well-formed ECDSA signature standing in for the paymaster's while the gas is estimated */
+export declare const DUMMY_SIGNATURE: string;
+
 export declare function getUserOpHash(
   op: UserOperation,
   entryPoint: string,
@@ -183,11 +240,12 @@ export declare function getUserOpHash(
 
 export declare function getCallData(dest: string, value: number | bigint, func: string): string;
 
+/** A template without gas limits and fees (fillUserOp fills them in) */
 export declare function getDefaultUserOp(
   sender: string,
-  paymaster: string,
+  paymaster?: string,
   options?: { validUntil?: number; validAfter?: number }
-): UserOperation;
+): Partial<UserOperation>;
 
 /** A random 192-bit EntryPoint nonce key (use a fresh one per Runner operation) */
 export declare function randomNonceKey(): bigint;
@@ -480,6 +538,8 @@ declare const sdk: {
     packAccountGasLimits: typeof packAccountGasLimits;
     packPaymasterData: typeof packPaymasterData;
     packUserOp: typeof packUserOp;
+    toRpcUserOp: typeof toRpcUserOp;
+    DUMMY_SIGNATURE: typeof DUMMY_SIGNATURE;
     getUserOpHash: typeof getUserOpHash;
     getCallData: typeof getCallData;
     getDefaultUserOp: typeof getDefaultUserOp;

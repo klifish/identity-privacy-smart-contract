@@ -54,7 +54,7 @@
     "test:zkp": "npx hardhat test test/sdk/zkp.test.js",
     "test:utils": "npx hardhat test test/sdk/utils.test.js",
     "test:identity": "npx hardhat test test/sdk/identity.test.js",
-    "test:userOp": "npx hardhat test test/sdk/userOp.test.js",
+    "test:userOp": "npx hardhat test test/sdk/userOp.test.js test/sdk/userOpClient.test.js",
     "test:contracts": "npx hardhat test test/sdk/contracts.test.js",
     "build:circuit:compile:register": "mkdir -p build/circuits && npx circom2 circuits/register.circom --r1cs --wasm --sym -o build/circuits",
     "build:circuit:compile:commitment": "mkdir -p build/circuits && npx circom2 circuits/commitment.circom --r1cs --wasm --sym -o build/circuits",
