@@ -456,7 +456,7 @@ async function deployUserDataContractWithPrivacy() {
 
         while (retries > 0) {
             const latestBlock = await alchemyProvider.getBlockNumber();
-            events = await runner.queryFilter(filter, currentBlock, latestBlock);  // 限制起始区块
+            events = await runner.queryFilter(filter, currentBlock, latestBlock);  // only from currentBlock on
             if (events.length > 0) break;
 
             console.log("Waiting for ContractDeployed event...");

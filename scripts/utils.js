@@ -11,16 +11,16 @@ async function pedersenHashMultipleInputs(inputs) {
     throw new Error("Inputs must be an array.");
   }
 
-  // 1. 初始化 Pedersen 哈希函数
+  // 1. Build the Pedersen hash function
   const pedersen = await circomlibjs.buildPedersenHash();
 
-  // 2. 将所有输入标准化为 32 字节 Uint8Array 格式
+  // 2. Encode every input as a 32-byte little-endian Uint8Array
   const buffers = inputs.map(input => {
-    const bigintInput = BigInt(input); // 确保输入为 BigInt
-    return ffjavascript.utils.leInt2Buff(bigintInput, 32); // 转换为 32 字节 Uint8Array
+    const bigintInput = BigInt(input); // make sure the input is a BigInt
+    return ffjavascript.utils.leInt2Buff(bigintInput, 32); // 32-byte Uint8Array
   });
 
-  // 3. 拼接所有 Uint8Array
+  // 3. Concatenate the buffers
   const concatenatedBuffer = new Uint8Array(buffers.reduce((totalLength, buffer) => totalLength + buffer.length, 0));
   let offset = 0;
   for (const buffer of buffers) {
@@ -28,10 +28,10 @@ async function pedersenHashMultipleInputs(inputs) {
     offset += buffer.length;
   }
 
-  // 4. 计算 Pedersen 哈希
+  // 4. Hash them
   const hash = pedersen.hash(concatenatedBuffer);
 
-  return hash; // 返回哈希结果 Uint8Array
+  return hash; // packed point, Uint8Array
 }
 
 function bitsToNum(bits) {

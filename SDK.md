@@ -1,17 +1,17 @@
 # Identity Privacy SDK
 
-基于零知识证明和 EIP-4337 账户抽象的隐私身份管理 SDK。
+An SDK for privacy-preserving identity management, built on zero-knowledge proofs and EIP-4337 account abstraction.
 
-## 安装
+## Installation
 
 ```bash
-# 从 npm 安装 (发布后)
+# From npm (once published)
 npm install identity-privacy-sdk
 
-# 或从本地安装
+# Or from a local checkout
 npm install /path/to/identity-privacy-smart-contract
 
-# 或使用 npm link (开发模式)
+# Or with npm link (development)
 cd /path/to/identity-privacy-smart-contract
 npm link
 
@@ -19,25 +19,25 @@ cd /path/to/your-project
 npm link identity-privacy-sdk
 ```
 
-## 快速开始
+## Quick start
 
 ```javascript
 const sdk = require('identity-privacy-sdk');
 
-// 或导入单独模块
+// Or import single modules
 const { IdentityClient } = require('identity-privacy-sdk/identity');
 const { UserOpClient } = require('identity-privacy-sdk/userOp');
 const { ZKPClient } = require('identity-privacy-sdk/zkp');
 ```
 
-## 模块说明
+## Modules
 
-### 1. Identity 模块 - 身份管理
+### 1. Identity: identity management
 
 ```javascript
 const { IdentityClient } = require('identity-privacy-sdk/identity');
 
-// 创建客户端
+// Create a client
 const identityClient = new IdentityClient({
   rpcUrl: 'https://polygon-amoy.g.alchemy.com/v2/YOUR_API_KEY',
   privateKey: 'YOUR_PRIVATE_KEY',
@@ -45,30 +45,30 @@ const identityClient = new IdentityClient({
   registryAddress: '0x...',
 });
 
-// 创建智能账户
+// Create a smart account
 const result = await identityClient.createSmartAccount('my-secret', {
   salt: 1,
   countId: 0,
 });
 console.log('Smart Account:', result.address);
 
-// 注册用户到 Merkle 树（只有注册表的 owner，即部署它的运营方账户，才能注册）
+// Register the user in the Merkle tree (only the registry's owner, the operator account that deployed it, can register)
 const registerResult = await identityClient.registerUser(
   'my-secret',
   0n // nullifier
 );
 console.log('Registered, leaf:', registerResult.leaf);
 
-// 获取所有已注册的叶子节点
+// Get all registered leaves
 const leaves = await identityClient.getRegisteredLeaves();
 ```
 
-### 2. UserOp 模块 - EIP-4337 操作
+### 2. UserOp: EIP-4337 operations
 
 ```javascript
 const { UserOpClient, getCallData, getDefaultUserOp, randomNonceKey } = require('identity-privacy-sdk/userOp');
 
-// 创建客户端
+// Create a client
 const userOpClient = new UserOpClient({
   rpcUrl: 'https://polygon-amoy.g.alchemy.com/v2/YOUR_API_KEY',
   bundlerUrl: 'https://polygon-amoy.g.alchemy.com/v2/YOUR_API_KEY',
@@ -76,10 +76,10 @@ const userOpClient = new UserOpClient({
   chainId: 80002,
 });
 
-// 创建默认 UserOperation
+// Create a default UserOperation
 const userOp = getDefaultUserOp(senderAddress, paymasterAddress);
 
-// 设置调用数据
+// Set the call data
 const callData = getCallData(
   targetContract,
   0, // value
@@ -87,116 +87,116 @@ const callData = getCallData(
 );
 userOp.callData = callData;
 
-// 填充并估算 gas
-// 发给共享的 Runner 时用随机 nonce key：所有人共用一个 nonce 序列会互相顶掉
+// Fill in the nonce and estimate gas
+// For the shared Runner, use a random nonce key: with one nonce sequence for everyone, operations would replace each other
 const filledUserOp = await userOpClient.fillUserOp(userOp, { nonceKey: randomNonceKey() });
 
-// 计算 hash
+// Compute the hash
 const hash = userOpClient.getUserOpHash(filledUserOp);
 
-// 发送到 Bundler
+// Send it to the bundler
 const result = await userOpClient.sendUserOperation(filledUserOp);
 
-// 等待打包
+// Wait until it is included
 const txHash = await userOpClient.waitForUserOperation(result.result);
 ```
 
-### 3. ZKP 模块 - 零知识证明
+### 3. ZKP: zero-knowledge proofs
 
-每个证明都绑定一条消息 `message`，只能授权这条消息对应的那一个操作。消息由合约根据实际操作算出，换一个操作（哪怕只改了证明的字节）证明就无效：
+Every proof is bound to a `message` and authorizes only the one operation that message stands for. The contracts derive the message from the operation itself, so a proof cannot authorize any other operation, not even after its bytes are re-encoded:
 
-| 证明用来 | message |
+| Proof for | message |
 | --- | --- |
-| 通过 Runner 或 MyAccount 执行 UserOperation | `messageFromHash(userOpHash)` |
-| 轮换 MyAccount 的 commitment | `await myAccount.rotationMessage(newCommitment)` |
-| ERC-1271 签名（`isValidSignature`） | `await myAccount.signatureMessage(hash)` |
-| 更新 UserData | `await userData.updateMessage(newData)` |
+| Executing a UserOperation through the Runner or a MyAccount | `messageFromHash(userOpHash)` |
+| Rotating a MyAccount's commitment | `await myAccount.rotationMessage(newCommitment)` |
+| An ERC-1271 signature (`isValidSignature`) | `await myAccount.signatureMessage(hash)` |
+| Updating a UserData | `await userData.updateMessage(newData)` |
 
 ```javascript
 const { ZKPClient, messageFromHash } = require('identity-privacy-sdk/zkp');
 
-// 创建客户端
+// Create a client
 const zkpClient = new ZKPClient({
   circuitsPath: '/path/to/build/circuits',
   merkleTreeLevel: 20,
 });
 
-// 生成注册证明 (Merkle 树成员资格证明)，用于让 Runner 执行这个 UserOperation
+// Registration proof (Merkle tree membership), here for the Runner to execute this UserOperation
 const proof = await zkpClient.generateRegistrationProof({
   secret: 'my-secret',
   nullifier: 0n,
-  leaves: [leaf1, leaf2, leaf3], // 所有已注册的叶子
+  leaves: [leaf1, leaf2, leaf3], // all registered leaves
   message: messageFromHash(userOpHash),
 });
 
 console.log('Runner signature:', proof.proof); // abi.encode(pA, pB, pC, root)
 console.log('Merkle root:', proof.root);
 
-// 生成承诺证明，例如更新 UserData 的数据
+// Commitment proof, e.g. for updating the data in a UserData
 const commitmentProof = await zkpClient.generateCommitmentProof('my-secret', {
   domain: 'UserData',
   message: await userData.updateMessage(newData),
 });
 ```
 
-### 4. Contracts 模块 - 合约地址管理
+### 4. Contracts: contract addresses
 
 ```javascript
 const { ContractAddresses, ABIs } = require('identity-privacy-sdk/contracts');
 
-// 从部署记录加载地址（默认 deployments/amoy.json，即当前的 Amoy 部署；network: 'localhost' 读 deployments/localhost.json）
-// 浏览器里没有文件系统，默认使用打包进 SDK 的 Amoy 地址（同样来自 deployments/amoy.json，也导出为 POLYGON_AMOY_ADDRESSES）
+// Load the addresses from a deployment record (by default deployments/amoy.json, the current Amoy deployment; network: 'localhost' reads deployments/localhost.json)
+// Browsers have no file system: there the SDK uses the Amoy addresses bundled with it (also from deployments/amoy.json, and exported as POLYGON_AMOY_ADDRESSES)
 const contracts = new ContractAddresses({ network: 'amoy' });
-// 或指定记录文件
+// Or name the record file
 // new ContractAddresses({ deployedContractsPath: '/path/to/deployments/amoy.json' });
 
-// 获取各种合约地址
+// Contract addresses
 const registry = contracts.getRegistry();
 const accountFactory = contracts.getAccountFactory();
 const paymaster = contracts.getVerifyingPaymaster();
 const entryPoint = contracts.getEntryPoint();
 
-// 手动设置地址
+// Set an address by hand
 contracts.set('Registry', '0x...');
 
-// 使用 ABI
+// Use the ABIs
 const { ethers } = require('ethers');
 const registryContract = new ethers.Contract(registry, ABIs.MerkleRegistry, provider);
 ```
 
-### 部署（运营方）
+### Deployment (operator)
 
-整套合约用一个函数部署：verifier、Hasher、Registry、EntryPoint（链上已有 v0.7 的就直接用）、两个工厂、一个 Runner、VerifyingPaymaster 及其押金，再把 UserData 的代码哈希加进 Runner 白名单。每部署完一步就写一次记录；记录里已有、链上有代码的合约不会重复部署，所以中途失败后重跑即可。最后检查合约之间的连接，并用 `build/circuits` 现场生成证明，确认链上 verifier 接受。
-
-```bash
-npm run deploy:local                       # 本地节点（npx hardhat node），记录写到 deployments/localhost.json（不纳入 git）
-PAYMASTER_DEPOSIT=5 npm run deploy:amoy    # Amoy，私钥取自 .env 的 PRIVATE_KEY，记录写到 deployments/amoy.json
-```
-
-部署者（operator）同时是 Registry 的 owner（只有它能注册成员）、RunnerFactory 的 admin（维护 Runner 白名单、取钱）和 paymaster 的签名者。记录里还存着电路文件的 sha256：之后重跑时，如果本地 `build/circuits` 和记录不一致，脚本会拒绝继续。当前 Amoy 部署的电路文件（和链上 verifier 配套）作为 GitHub release `amoy-2026-12` 的附件发布，附 SHA256SUMS。
-
-部署后做一次冒烟测试，按应用的方式用一遍：operator 注册一个新成员，成员经 Runner 部署一个 UserData 再更新它，两次操作都由 paymaster 赞助；在公网上经 ERC-4337 bundler 提交，bundler 会检查 ERC-7562 的验证规则。每跑一次，注册表里多一个成员（它的 secret 不保留）。
+One function deploys the whole system: the verifiers, the Hasher, the Registry, the EntryPoint (an existing v0.7 EntryPoint on the chain is used as is), the two factories, one Runner, and the VerifyingPaymaster with its deposit; it then adds the UserData code hash to the Runner's allowlist. The record is saved after every step, and a contract that is in the record and has code on the chain is not deployed again, so after a failure you simply run it again. At the end it checks how the contracts are wired together, and generates proofs with `build/circuits` to confirm that the deployed verifiers accept them.
 
 ```bash
-npm run smoke:local    # 本地节点：没有 bundler，operator 直接调 handleOps
-npm run smoke:amoy     # Amoy：bundler 用 .env 的 BUNDLER_URL，默认是 Alchemy 的 URL（RPC 和 bundler 是同一个地址）
+npm run deploy:local                       # local node (npx hardhat node); record in deployments/localhost.json (not tracked by git)
+PAYMASTER_DEPOSIT=5 npm run deploy:amoy    # Amoy; key from PRIVATE_KEY in .env; record in deployments/amoy.json
 ```
 
-在代码里调用：
+The deployer (the operator) is also the owner of the Registry (only it can register members), the admin of the RunnerFactory (it maintains the Runner's allowlist and withdraws funds) and the paymaster's signer. The record also keeps the sha256 of the circuit files: if the local `build/circuits` differs from the record, a later run refuses to continue. The circuit files of the current Amoy deployment, the ones its verifiers accept, are attached to the GitHub release `amoy-2026-12` together with SHA256SUMS.
+
+After deploying, run the smoke test, which uses the system the way an application does: the operator registers a new member, and the member deploys a UserData through the Runner and then updates it, both operations sponsored by the paymaster. On a public network the operations go through an ERC-4337 bundler, which checks the ERC-7562 validation rules. Every run adds a member to the registry (its secret is not kept).
+
+```bash
+npm run smoke:local    # local node: no bundler, the operator calls handleOps itself
+npm run smoke:amoy     # Amoy: the bundler is BUNDLER_URL in .env, by default the Alchemy URL (one URL serves both RPC and bundler)
+```
+
+From code:
 
 ```javascript
 const { deploySystem, artifactsFromDir } = require('identity-privacy-sdk').deploy;
 
 const record = await deploySystem(operatorSigner, {
-  artifacts: artifactsFromDir('./artifacts'),   // npx hardhat compile 的输出
-  record: previousRecord,                        // 可选：接着上次的记录部署
+  artifacts: artifactsFromDir('./artifacts'),   // output of npx hardhat compile
+  record: previousRecord,                        // optional: continue from an earlier record
   save: (r) => fs.writeFileSync(file, JSON.stringify(r, null, 2)),
   paymasterDeposit: ethers.parseEther('5'),
-  allowTargets: { MyApp: '0x...' },              // 可选：成员可以经 Runner 调用的固定合约
+  allowTargets: { MyApp: '0x...' },              // optional: fixed contracts that members may call through the Runner
 });
 ```
 
-### 5. Utils 模块 - 工具函数
+### 5. Utils: helpers
 
 ```javascript
 const {
@@ -207,27 +207,27 @@ const {
   createSigner,
 } = require('identity-privacy-sdk/utils');
 
-// 计算 Pedersen 哈希
+// Pedersen hash
 const hash = await computePedersenHash('my-secret');
 
-// 多输入哈希
+// Pedersen hash of several inputs
 const multiHash = await pedersenHashMultipleInputs([secret, nullifier]);
 
-// 创建 provider 和 signer
+// Provider and signer
 const provider = createProvider('https://...');
 const signer = createSigner('0x...privateKey', provider);
 ```
 
-## 完整使用示例
+## Complete examples
 
-### 创建智能账户并注册
+### Create a smart account and register
 
 ```javascript
 const sdk = require('identity-privacy-sdk');
 const { ethers } = require('ethers');
 
 async function main() {
-  // 配置
+  // Configuration
   const config = {
     rpcUrl: process.env.API_URL,
     privateKey: process.env.PRIVATE_KEY,
@@ -235,38 +235,38 @@ async function main() {
     registryAddress: '0x...',
   };
 
-  // 1. 创建 Identity 客户端
+  // 1. Create an Identity client
   const identityClient = new sdk.identity.IdentityClient(config);
 
-  // 2. 创建智能账户
+  // 2. Create a smart account
   const secret = 'user-secret-phrase';
   const { address, deployed } = await identityClient.createSmartAccount(secret);
   console.log(`Smart account: ${address} (deployed: ${deployed})`);
 
-  // 3. 注册到 Merkle 树（只有注册表的 owner 能注册）
+  // 3. Register in the Merkle tree (only the registry's owner can register)
   const nullifier = 0n;
   const { leaf, alreadyRegistered } = await identityClient.registerUser(secret, nullifier);
   console.log(`Registered with leaf: ${leaf}`);
 
-  // 4. 之后每个经 Runner 执行的操作都要一份为它的 userOpHash 生成的证明，见下一节
+  // 4. From now on, every operation through the Runner needs a proof made for its userOpHash: see the next section
 }
 
 main().catch(console.error);
 ```
 
-### 经 Runner 发送 UserOperation
+### Send a UserOperation through the Runner
 
-Runner 是所有注册成员共用的账户，只做这些事，不合规的 UserOp 在验证阶段就会被拒绝（`AA24 signature error`）：
+The Runner is an account shared by all registered members. It does only the following, and a UserOp that breaks these rules is rejected during validation (`AA24 signature error`):
 
-- 只调用 `execute`，并且 `value` 必须为 0：Runner 不往外转 ETH。
-- 不调用 EntryPoint，也不调用 Runner 自己。
-- Runner 不付 gas：UserOp 要么带 paymaster，要么把 `maxFeePerGas` 设为 0（提交者自己付交易费）。
-- 只调用白名单里的合约：固定合约按地址，每个用户一份的合约（如 UserData）按代码哈希，由运营方通过 RunnerFactory 维护（`allowRunnerTarget`、`allowRunnerCodehash`）。部署合约（`dest` 为零地址）不受限制。
-- 给 paymaster 签名前，可以先用 `runner.isAllowedCall(dest, value)` 检查。
+- It only calls `execute`, with `value` 0: the Runner sends no ETH.
+- It calls neither the EntryPoint nor itself.
+- It never pays gas: a UserOp either has a paymaster or sets `maxFeePerGas` to 0 (the submitter pays for its own transaction).
+- It only calls allowlisted contracts: fixed contracts by address, and contracts that every user deploys a copy of (such as UserData) by code hash. The operator maintains the allowlist through the RunnerFactory (`allowRunnerTarget`, `allowRunnerCodehash`). Deploying a contract (`dest` is the zero address) is always allowed.
+- Before signing for the paymaster, check the call with `runner.isAllowedCall(dest, value)`.
 
-经 Runner 调用的合约，`msg.sender` 对所有成员都是 Runner，所以区分用户的授权要用证明（像 UserData 那样），不能用 `msg.sender`。
+A contract called through the Runner sees the Runner as `msg.sender` for every member, so authorization that tells users apart must use proofs (as UserData does), not `msg.sender`.
 
-证明要绑定 userOpHash，所以必须等 UserOp 的其他字段（包括 paymaster 数据）都定下来之后再生成。userOpHash 不包含 `signature` 字段，所以没有循环依赖。
+The proof is bound to the userOpHash, so generate it only once every other field of the UserOp, including the paymaster data, is final. The userOpHash does not cover the `signature` field, so there is no circular dependency.
 
 ```javascript
 const sdk = require('identity-privacy-sdk');
@@ -280,16 +280,16 @@ async function sendUserOp(signer, identityClient, secret, nullifier) {
     chainId: 80002,
   });
 
-  // 1. 组装 UserOp (例如: 调用合约的 increment 函数)
+  // 1. Build the UserOp (e.g. a call to a contract's increment function)
   const userOp = sdk.userOp.getDefaultUserOp(runnerAddress, paymasterAddress);
   const iface = new ethers.Interface(['function increment()']);
   userOp.callData = sdk.userOp.getCallData(counterAddress, 0, iface.encodeFunctionData('increment'));
 
-  // 2. 填充 nonce 和 gas；Runner 是共享账户，每次用新的随机 nonce key
+  // 2. Fill in the nonce and gas; the Runner is shared, so use a new random nonce key every time
   const filledOp = await userOpClient.fillUserOp(userOp, { nonceKey: sdk.userOp.randomNonceKey() });
-  // （如果用 VerifyingPaymaster，在这里加上 paymaster 签名）
+  // (with the VerifyingPaymaster, add the paymaster signature here)
 
-  // 3. 为这个 userOpHash 生成注册证明
+  // 3. Registration proof for this userOpHash
   const userOpHash = userOpClient.getUserOpHash(filledOp);
   const zkpClient = new sdk.zkp.ZKPClient({ circuitsPath: './build/circuits' });
   const { proof } = await zkpClient.generateRegistrationProof({
@@ -299,95 +299,105 @@ async function sendUserOp(signer, identityClient, secret, nullifier) {
     message: sdk.zkp.messageFromHash(userOpHash),
   });
 
-  // 4. 预验证：谁提交都行，但它只对这一个 userOpHash 有效
+  // 4. Pre-verify: anyone may submit this, but it is valid for this one userOpHash only
   const runner = new ethers.Contract(runnerAddress, sdk.contracts.ABIs.Runner, signer);
   await (await runner.preVerifySignature(proof, userOpHash)).wait();
 
-  // 5. 发送（验证阶段只查预验证记录，signature 字段可以带上证明，也可以留空）
+  // 5. Send (validation only checks the pre-verification record; the signature field may carry the proof or stay empty)
   filledOp.signature = proof;
   const result = await userOpClient.sendUserOperation(filledOp);
   console.log('UserOp hash:', result.result);
 
-  // 等待确认
+  // Wait for the confirmation
   const txHash = await userOpClient.waitForUserOperation(result.result);
   console.log('Transaction hash:', txHash);
 }
 ```
 
-## 发布到 NPM
+## Publishing to npm
 
 ```bash
-# 1. 登录 npm
+# 1. Log in to npm
 npm login
 
-# 2. 更新版本号
-npm version patch  # 或 minor, major
+# 2. Bump the version
+npm version patch  # or minor, major
 
-# 3. 发布
+# 3. Publish
 npm publish
 
-# 4. 发布带 scope 的包 (如 @your-org/identity-privacy-sdk)
+# 4. Publish a scoped package (e.g. @your-org/identity-privacy-sdk)
 npm publish --access public
 ```
 
-## 本地开发
+## Local development
 
 ```bash
-# 在 SDK 目录
+# In the SDK directory
 npm link
 
-# 在使用 SDK 的项目目录
+# In the project that uses the SDK
 npm link identity-privacy-sdk
 
-# 取消链接
+# Remove the link
 npm unlink identity-privacy-sdk
 ```
 
-## 测试
+## Tests
 
-SDK 包含完整的单元测试，使用 Mocha 测试框架。
+The tests use Mocha and run on Hardhat's in-process network, so no node needs to be running. Tests that generate proofs need the circuit files in `build/circuits`, and these must match the verifiers in `contracts/`. Download them from the release `amoy-2026-12` (its notes show where each file goes), or regenerate them with `npm run build:circuit`, which also rewrites the verifiers; after that they no longer match the Amoy deployment.
 
 ```bash
-# 运行所有测试
+# All tests (contracts and SDK)
 npm test
 
-# 运行单个模块测试
-npm run test:utils       # 工具函数测试
-npm run test:identity    # 身份模块测试
-npm run test:userOp      # UserOperation 模块测试
-npm run test:contracts   # 合约模块测试
+# SDK tests only
+npm run test:sdk
 
-# 运行测试覆盖率报告 (需要安装 nyc)
+# One module
+npm run test:utils       # helpers
+npm run test:identity    # identity module
+npm run test:userOp      # UserOperation module
+npm run test:zkp         # proof generation and verification
+npm run test:contracts   # contracts module
+
+# Coverage report (needs nyc, which is not installed)
 npm run test:coverage
 ```
 
-### 测试结构
+### Test layout
 
 ```
-test/sdk/
-├── utils.test.js      # 工具函数测试 (bitsToNum, computePedersenHash, etc.)
-├── identity.test.js   # 身份模块测试 (calculateLeaf, IdentityClient)
-├── userOp.test.js     # UserOp 测试 (packUserOp, getUserOpHash, etc.)
-└── contracts.test.js  # 合约模块测试 (ContractAddresses, ABIs)
+test/
+├── sdk/
+│   ├── utils.test.js        # helpers (bitsToNum, computePedersenHash, etc.)
+│   ├── identity.test.js     # identity module (calculateLeaf, IdentityClient)
+│   ├── userOp.test.js       # UserOp (packUserOp, getUserOpHash, etc.)
+│   ├── zkp.test.js          # proofs (registration, commitment, message required)
+│   └── contracts.test.js    # contracts module (ContractAddresses, ABIs)
+├── simulation/UserData.js   # the UserData contract
+├── testutils.js             # helpers shared by the contract tests
+└── *.js                     # contract tests: Runner, MyAccount, registry, VerifyingPaymaster, whole deployment, etc.
 ```
 
-### 当前测试覆盖
+### What the SDK tests cover
 
-- **Utils**: 位运算、Pedersen 哈希、地址转换等
-- **Identity**: Merkle 叶子计算、客户端创建
-- **UserOp**: UserOperation 打包、哈希计算、编码
-- **Contracts**: 地址管理、ABI 验证
+- **Utils**: bit operations, Pedersen hashes, address conversion, etc.
+- **Identity**: Merkle leaf computation, client creation
+- **UserOp**: UserOperation packing, hashing, encoding
+- **ZKP**: proofs are generated and verified locally; with a different message they fail verification
+- **Contracts**: address management; the ABIs are present and well-formed
 
-## API 参考
+## API reference
 
-详细的 API 文档请参考 TypeScript 类型定义文件: `src/types/index.d.ts`
+For the full API, see the TypeScript declarations in `src/types/index.d.ts`.
 
-## 依赖
+## Dependencies
 
-- `ethers` ^6.0.0 - 以太坊交互
-- `snarkjs` ^0.7.5 - 零知识证明
-- `circomlibjs` ^0.1.7 - Circom 密码学库
-- `fixed-merkle-tree` ^0.7.3 - Merkle 树实现
+- `ethers` ^6.0.0: Ethereum interaction
+- `snarkjs` ^0.7.5: zero-knowledge proofs
+- `circomlibjs` ^0.1.7: Circom cryptography library
+- `fixed-merkle-tree` ^0.7.3: Merkle tree
 
 ## License
 
