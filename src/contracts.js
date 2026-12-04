@@ -21,7 +21,9 @@ class ContractAddresses {
   /**
    * Create a ContractAddresses manager
    * @param {Object} config - Configuration
-   * @param {string} config.deployedContractsPath - Path to deployedContracts.json
+   * @param {string} [config.deployedContractsPath] - Path to a deployment record (default:
+   *   deployments/<network>.json, written by scripts/deploy/deploy.js)
+   * @param {string} [config.network='amoy'] - Network whose record to read by default
    * @param {Object} config.addresses - Manual addresses override
    */
   constructor(config = {}) {
@@ -32,7 +34,7 @@ class ContractAddresses {
       this.deployedContractsPath = config.deployedContractsPath;
     } else if (!isBrowser) {
       const path = require('path');
-      this.deployedContractsPath = path.join(__dirname, '..', 'scripts', 'deploy', 'deployedContracts.json');
+      this.deployedContractsPath = path.join(__dirname, '..', 'deployments', `${config.network || 'amoy'}.json`);
     } else {
       this.deployedContractsPath = null;
     }
@@ -53,7 +55,9 @@ class ContractAddresses {
     try {
       const fs = require('fs');
       if (fs.existsSync(this.deployedContractsPath)) {
-        this._cache = JSON.parse(fs.readFileSync(this.deployedContractsPath, 'utf8'));
+        const record = JSON.parse(fs.readFileSync(this.deployedContractsPath, 'utf8'));
+        // deployment records keep the addresses under `contracts`; older files are flat
+        this._cache = record.contracts || record;
       } else {
         this._cache = {};
       }

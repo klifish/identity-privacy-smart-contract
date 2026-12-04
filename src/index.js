@@ -12,8 +12,12 @@ const userOp = require('./userOp');
 const zkp = require('./zkp');
 const contracts = require('./contracts');
 const utils = require('./utils');
+const deploy = require('./deploy');
 
 module.exports = {
+  // Deployment of the whole system (operator side)
+  deploy,
+
   // Identity management
   identity,
 

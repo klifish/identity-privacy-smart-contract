@@ -11,3 +11,7 @@ simulation/*.json
 simulation/accountShuffling/role_merged_wallets.json
 
 simulation/accountShuffling/venv
+
+# deployment records of local chains (deployments/amoy.json is tracked)
+deployments/hardhat.json
+deployments/localhost.json

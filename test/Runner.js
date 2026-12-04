@@ -6,7 +6,7 @@ const { setupHasher, hashLeftRight } = require('../scripts/utilities/hasher');
 const { computePedersenHash } = require("../scripts/utils");
 const { ZKPClient, messageFromHash } = require("../src/zkp");
 const { randomNonceKey } = require("../src/userOp");
-const { CIRCUITS, EP_ARTIFACT, NO_FEES, proofVariants, buildUserOp } = require("./testutils");
+const { CIRCUITS, EP_ARTIFACT, NO_FEES, proofVariants, buildUserOp, sponsorUserOp } = require("./testutils");
 
 
 describe('Runner', function () {
@@ -40,13 +40,7 @@ describe('Runner', function () {
     const increment = () => counter.interface.encodeFunctionData("increment");
 
     // VerifyingPaymaster: the admin signs the operation's hash; the paymaster pays its gas.
-    async function sponsored(op) {
-        const [validUntil, validAfter] = [0, 0];
-        const limits = ethers.concat([await paymaster.getAddress(), ethers.toBeHex(100_000, 16), ethers.toBeHex(0, 16)]);
-        const timeRange = ethers.AbiCoder.defaultAbiCoder().encode(["uint48", "uint48"], [validUntil, validAfter]);
-        const hash = await paymaster.getHash({ ...op, paymasterAndData: ethers.concat([limits, timeRange]) }, validUntil, validAfter);
-        return { ...op, paymasterAndData: ethers.concat([limits, timeRange, await signer.signMessage(ethers.getBytes(hash))]) };
-    }
+    const sponsored = (op) => sponsorUserOp(paymaster, signer, op);
 
     // The registered user proves membership for the operation's hash; `member` pre-verifies and submits it.
     async function preVerified(op) {

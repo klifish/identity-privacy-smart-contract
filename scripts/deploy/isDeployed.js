@@ -1,101 +1,54 @@
+// Addresses for the older scripts in scripts/ and simulation/, read from the deployment record
+// deployments/<network>.json written by scripts/deploy/deploy.js. The network is HARDHAT_NETWORK
+// (set by `npx hardhat run --network ...`), "amoy" by default. New code should use the SDK
+// (src/contracts.js) instead.
 const fs = require('fs');
 const path = require('path');
-const deployedContractsPath = path.join(__dirname, './deployedContracts.json');
-async function isDeployed(contractName) {
-    let deployedContracts = {};
-    if (fs.existsSync(deployedContractsPath)) {
-        deployedContracts = JSON.parse(fs.readFileSync(deployedContractsPath, 'utf8'));
-    }
 
-    if (typeof deployedContracts[contractName] !== "undefined" && deployedContracts[contractName] !== "") {
-        return true;
-    } else {
-        return false;
-    }
+const NETWORK_NAMES = { polygonAmoy: 'amoy' };
 
-    if (typeof deployedContracts[contractName] === "undefined") {
-        return false;
-    }
-
-
-    return false;
+function recordPath() {
+    const network = process.env.HARDHAT_NETWORK || 'polygonAmoy';
+    return path.join(__dirname, '..', '..', 'deployments', `${NETWORK_NAMES[network] || network}.json`);
 }
 
-async function setDeployed(contractName, address) {
-    let deployedContracts = {};
-    if (fs.existsSync(deployedContractsPath)) {
-        deployedContracts = JSON.parse(fs.readFileSync(deployedContractsPath, 'utf8'));
-    }
-    if (contractName === "Runner") {
-        if (!Array.isArray(deployedContracts["Runner"])) {
-            deployedContracts["Runner"] = [];
-        }
-        deployedContracts["Runner"].push(address);
-    } else {
-        deployedContracts[contractName] = address;
-    }
+function contracts() {
+    const file = recordPath();
+    if (!fs.existsSync(file)) return {};
+    return JSON.parse(fs.readFileSync(file, 'utf8')).contracts || {};
+}
 
-    fs.writeFileSync(deployedContractsPath, JSON.stringify(deployedContracts, null, 2));
+async function isDeployed(contractName) {
+    const address = contracts()[contractName];
+    return address !== undefined && address !== '';
+}
+
+async function setDeployed() {
+    throw new Error('Deployment records are written by scripts/deploy/deploy.js (npm run deploy:amoy)');
 }
 
 async function getDeployed(contractName) {
-    let deployedContracts = {};
-    if (fs.existsSync(deployedContractsPath)) {
-        deployedContracts = JSON.parse(fs.readFileSync(deployedContractsPath, 'utf8'));
-    }
-
-    return deployedContracts[contractName];
+    return contracts()[contractName];
 }
 
 async function getRandomRunnerAddress() {
-    let deployedContracts = {};
-    if (fs.existsSync(deployedContractsPath)) {
-        deployedContracts = JSON.parse(fs.readFileSync(deployedContractsPath, 'utf8'));
-    }
-
-    return deployedContracts["Runner"][Math.floor(Math.random() * deployedContracts["Runner"].length)];
+    const runners = contracts().Runner || [];
+    return runners[Math.floor(Math.random() * runners.length)];
 }
 
 async function getFirstRunnerAddress() {
-    let deployedContracts = {};
-    if (fs.existsSync(deployedContractsPath)) {
-        deployedContracts = JSON.parse(fs.readFileSync(deployedContractsPath, 'utf8'));
-    }
-
-    return deployedContracts["Runner"][0];
+    return (contracts().Runner || [])[0];
 }
 
-async function getHasherAddress() {
-    return await getDeployed("Hasher");
-}
-
-async function getVerifyingPaymsaterFactoryAddress() {
-    return await getDeployed("VerifyingPaymasterFactory");
-}
-
-async function getVerifyingPaymsaterAddress() {
-    return await getDeployed("VerifyingPaymaster");
-}
-
-async function getRegistryAddress() {
-    return await getDeployed("Registry");
-}
-
-async function getRegisterVerifierAddress() {
-    return await getDeployed("RegisterVerifier");
-}
-
-async function getRunnerFactoryAddress() {
-    return await getDeployed("RunnerFactory");
-}
-
-async function getAccountFactoryAddress() {
-    return await getDeployed("AccountFactory");
-}
-
-async function getCommitmentVerifierAddress() {
-    return await getDeployed("CommitmentVerifier");
-}
+const getHasherAddress = () => getDeployed('Hasher');
+const getRegistryAddress = () => getDeployed('Registry');
+const getRegisterVerifierAddress = () => getDeployed('RegisterVerifier');
+const getRunnerFactoryAddress = () => getDeployed('RunnerFactory');
+const getAccountFactoryAddress = () => getDeployed('AccountFactory');
+const getCommitmentVerifierAddress = () => getDeployed('CommitmentVerifier');
+const getVerifyingPaymsaterAddress = () => getDeployed('VerifyingPaymaster');
+// The paymaster is deployed directly now; there is no paymaster factory any more.
+const getVerifyingPaymsaterFactoryAddress = () => getDeployed('VerifyingPaymasterFactory');
 
 module.exports = {
     isDeployed,

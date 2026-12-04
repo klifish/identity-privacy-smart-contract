@@ -144,10 +144,10 @@ const commitmentProof = await zkpClient.generateCommitmentProof('my-secret', {
 ```javascript
 const { ContractAddresses, ABIs } = require('identity-privacy-sdk/contracts');
 
-// 从部署文件加载地址
-const contracts = new ContractAddresses({
-  deployedContractsPath: '/path/to/deployedContracts.json',
-});
+// 从部署记录加载地址（默认 deployments/amoy.json；network: 'localhost' 读 deployments/localhost.json）
+const contracts = new ContractAddresses({ network: 'amoy' });
+// 或指定记录文件
+// new ContractAddresses({ deployedContractsPath: '/path/to/deployments/amoy.json' });
 
 // 获取各种合约地址
 const registry = contracts.getRegistry();
@@ -161,6 +161,31 @@ contracts.set('Registry', '0x...');
 // 使用 ABI
 const { ethers } = require('ethers');
 const registryContract = new ethers.Contract(registry, ABIs.MerkleRegistry, provider);
+```
+
+### 部署（运营方）
+
+整套合约用一个函数部署：verifier、Hasher、Registry、EntryPoint（链上已有 v0.7 的就直接用）、两个工厂、一个 Runner、VerifyingPaymaster 及其押金，再把 UserData 的代码哈希加进 Runner 白名单。每部署完一步就写一次记录；记录里已有、链上有代码的合约不会重复部署，所以中途失败后重跑即可。最后检查合约之间的连接，并用 `build/circuits` 现场生成证明，确认链上 verifier 接受。
+
+```bash
+npm run deploy:local                       # 本地节点（npx hardhat node），记录写到 deployments/localhost.json（不纳入 git）
+PAYMASTER_DEPOSIT=5 npm run deploy:amoy    # Amoy，私钥取自 .env 的 PRIVATE_KEY，记录写到 deployments/amoy.json
+```
+
+部署者（operator）同时是 Registry 的 owner（只有它能注册成员）、RunnerFactory 的 admin（维护 Runner 白名单、取钱）和 paymaster 的签名者。记录里还存着电路文件的 sha256：之后重跑时，如果本地 `build/circuits` 和记录不一致，脚本会拒绝继续。
+
+在代码里调用：
+
+```javascript
+const { deploySystem, artifactsFromDir } = require('identity-privacy-sdk').deploy;
+
+const record = await deploySystem(operatorSigner, {
+  artifacts: artifactsFromDir('./artifacts'),   // npx hardhat compile 的输出
+  record: previousRecord,                        // 可选：接着上次的记录部署
+  save: (r) => fs.writeFileSync(file, JSON.stringify(r, null, 2)),
+  paymasterDeposit: ethers.parseEther('5'),
+  allowTargets: { MyApp: '0x...' },              // 可选：成员可以经 Runner 调用的固定合约
+});
 ```
 
 ### 5. Utils 模块 - 工具函数

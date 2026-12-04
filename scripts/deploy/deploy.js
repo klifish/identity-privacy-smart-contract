@@ -1,78 +1,75 @@
-const { ethers } = require("hardhat");
-const { deployHasher } = require("./deployHasher.js");
-const { deployRegisterVerifier } = require("./deployRegisterVerifier.js");
-const { deployRegistry } = require("./deployRegistry.js");
-const { deployRunnerFactory } = require("./deployRunnerFactory.js");
-const { deployAccountFactory } = require("./deployAccountFactory.js");
-const { deployVerifyingPaymasterFactory, deployVerifyingPaymaster, deployVerifyingPaymasterWithoutFactory } = require("./deployVerifyingPaymaster.js");
-const { isDeployed, setDeployed, getDeployed } = require("./isDeployed.js");
-const { deployCommitmentVerifier } = require("./deployCommitmentVerifier.js");
+/**
+ * Deploy the whole system, or finish an earlier run, and write deployments/<network>.json.
+ *
+ *   npm run deploy:local                       # hardhat node on localhost
+ *   PAYMASTER_DEPOSIT=5 npm run deploy:amoy    # Polygon Amoy, operator key from PRIVATE_KEY in .env
+ *
+ * PAYMASTER_DEPOSIT (in ETH / POL, default 0) is the EntryPoint deposit the paymaster should hold.
+ * Running it again with a record in place deploys nothing that already exists.
+ */
+const fs = require('fs');
+const path = require('path');
+const { execSync } = require('child_process');
+const hre = require('hardhat');
+const {
+  deploySystem,
+  artifactsFromDir,
+  checkCircuitArtifacts,
+  circuitArtifactHashes,
+} = require('../../src/deploy');
 
-async function deploy() {
+const ROOT = path.join(__dirname, '..', '..');
+const NETWORK_NAMES = { polygonAmoy: 'amoy' };
 
-
-    // 0xb52EB40826970b9C2903715E670E18504a06B3ab
-    if (!(await isDeployed("Hasher"))) {
-        const hasherAddress = await deployHasher();
-        setDeployed("Hasher", hasherAddress);
-    }
-    console.log("Hasher contract already deployed at address:", await getDeployed("Hasher"));
-
-    // 0x85e75fbeb7E6F8E5d1bD22713E0F4243fD6c5165
-    // console.log("isDeployed(RegisterVerifier)", isDeployed("RegisterVerifier"))
-    if (!(await isDeployed("RegisterVerifier"))) {
-        const registerVerifierAddress = await deployRegisterVerifier();
-        setDeployed("RegisterVerifier", registerVerifierAddress);
-    }
-    console.log("RegisterVerifier contract already deployed at address:", await getDeployed("RegisterVerifier"));
-
-    if (!(await isDeployed("CommitmentVerifier"))) {
-        const commitmentVerifierAddress = await deployCommitmentVerifier();
-        setDeployed("CommitmentVerifier", commitmentVerifierAddress);
-    }
-    console.log("CommitmentVerifier contract already deployed at address:", await getDeployed("CommitmentVerifier"));
-
-
-
-    //0x768D5a08Df26420c9AB3686807Faf9571c605D15
-    if (!(await isDeployed("Registry"))) {
-        const registryAddress = await deployRegistry();
-        setDeployed("Registry", registryAddress);
-    }
-    console.log("Registry contract already deployed at address:", await getDeployed("Registry"));
-
-    // 0x4C40Caf1A25a7b281fA2fcb71cC0637896fcf891
-    if (!(await isDeployed("RunnerFactory"))) {
-        const runnerFactoryAddress = await deployRunnerFactory();
-        setDeployed("RunnerFactory", runnerFactoryAddress);
-    }
-    console.log("RunnerFactory contract already deployed at address:", await getDeployed("RunnerFactory"));
-    if (!(await isDeployed("AccountFactory"))) {
-
-        const accountFactoryAddress = await deployAccountFactory();
-        setDeployed("AccountFactory", accountFactoryAddress);
-    }
-    console.log("AccountFactory contract already deployed at address:", await getDeployed("AccountFactory"));
-
-    if (!(await isDeployed("VerifyingPaymasterFactory"))) {
-        const verifyingPaymasterFactoryAddress = await deployVerifyingPaymasterFactory();
-        setDeployed("VerifyingPaymasterFactory", verifyingPaymasterFactoryAddress);
-    }
-    console.log("VerifyingPaymasterFactory contract already deployed at address:", await getDeployed("VerifyingPaymasterFactory"));
-
-    if (!(await isDeployed("VerifyingPaymaster"))) {
-        const verifyingPaymasterAddress = await deployVerifyingPaymasterWithoutFactory();
-        setDeployed("VerifyingPaymaster", verifyingPaymasterAddress);
-    }
-    console.log("VerifyingPaymaster contract already deployed at address:", await getDeployed("VerifyingPaymaster"));
+function gitCommit() {
+  try {
+    const commit = execSync('git rev-parse HEAD', { cwd: ROOT }).toString().trim();
+    const dirty = execSync('git status --porcelain --untracked-files=no', { cwd: ROOT }).toString().trim() !== '';
+    return dirty ? `${commit}+uncommitted changes` : commit;
+  } catch {
+    return 'unknown';
+  }
 }
 
 async function main() {
-    await deploy();
+  const network = NETWORK_NAMES[hre.network.name] || hre.network.name;
+  const file = path.join(ROOT, 'deployments', `${network}.json`);
+  const circuitsPath = path.join(ROOT, 'build', 'circuits');
+  const save = (record) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(record, null, 2) + '\n');
+  };
 
+  const earlier = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
+  const circuits = circuitArtifactHashes(circuitsPath);
+  if (earlier && earlier.circuits && JSON.stringify(earlier.circuits) !== JSON.stringify(circuits)) {
+    throw new Error(
+      `build/circuits differs from the artifacts recorded in ${file}: the deployed verifiers only accept ` +
+      'proofs made with the recorded artifacts. Restore them, or move the record away to deploy anew.'
+    );
+  }
+  const record = earlier || { network, gitCommit: gitCommit() };
+  record.circuits = circuits;
+
+  const [signer] = await hre.ethers.getSigners();
+  console.log(`Network ${network}, operator ${await signer.getAddress()}`);
+  const result = await deploySystem(signer, {
+    artifacts: artifactsFromDir(hre.config.paths.artifacts),
+    record,
+    save,
+    log: (line) => console.log(`  ${line}`),
+    paymasterDeposit: hre.ethers.parseEther(process.env.PAYMASTER_DEPOSIT || '0'),
+  });
+
+  const problems = await checkCircuitArtifacts(hre.ethers.provider, result, { circuitsPath });
+  if (problems.length > 0) throw new Error(`Circuit check failed:\n- ${problems.join('\n- ')}`);
+  console.log('  Proofs made with build/circuits pass the deployed verifiers');
+  save(result);
+  console.log(`Record: ${path.relative(ROOT, file)}`);
 }
 
-main().then(() => process.exit(0)).catch(error => {
-    console.error(error);
-    process.exit(1);
+// Exit explicitly: the proof check leaves snarkjs worker threads that keep the process alive.
+main().then(() => process.exit(0)).catch((error) => {
+  console.error(error);
+  process.exit(1);
 });
