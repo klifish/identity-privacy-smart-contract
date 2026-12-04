@@ -261,12 +261,13 @@ async function checkCircuitArtifacts(provider, record, zkpConfig) {
   const verify = async (address, { pA, pB, pC, pubSignals }) =>
     new ethers.Contract(address, VERIFIER_ABI, provider).verifyProof(pA, pB, pC, pubSignals);
 
-  const commitment = await zkp.generateCommitmentProof('deployment-check', { message: 1n });
+  // Any field elements will do: these proofs only go to the verifiers.
+  const commitment = await zkp.generateCommitmentProof(1n, { message: 1n });
   if (!(await verify(record.contracts.CommitmentVerifier, commitment.proofComponents))) {
     problems.push('CommitmentVerifier rejects a proof made with the local commitment artifacts');
   }
-  const leaf = await zkp.calculateLeaf('deployment-check', 1n);
-  const registration = await zkp.generateRegistrationProof({ secret: 'deployment-check', nullifier: 1n, leaves: [leaf], message: 1n });
+  const leaf = await zkp.calculateLeaf(1n, 2n);
+  const registration = await zkp.generateRegistrationProof({ secret: 1n, nullifier: 2n, leaves: [leaf], message: 1n });
   if (!(await verify(record.contracts.RegisterVerifier, registration.proofComponents))) {
     problems.push('RegisterVerifier rejects a proof made with the local register artifacts');
   }

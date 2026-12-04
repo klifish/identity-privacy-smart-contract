@@ -7,6 +7,7 @@
  * @module identity-privacy-sdk
  */
 
+const secret = require('./secret');
 const identity = require('./identity');
 const userOp = require('./userOp');
 const zkp = require('./zkp');
@@ -17,6 +18,9 @@ const deploy = require('./deploy');
 module.exports = {
   // Deployment of the whole system (operator side)
   deploy,
+
+  // Member secrets and the values derived from them
+  secret,
 
   // Identity management
   identity,
@@ -34,6 +38,7 @@ module.exports = {
   utils,
 
   // Re-export commonly used functions for convenience
+  generateSecret: secret.generateSecret,
   createSmartAccount: identity.createSmartAccount,
   registerUser: identity.registerUser,
   generateProof: zkp.generateRegistrationProof,

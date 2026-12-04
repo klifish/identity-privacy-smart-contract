@@ -11,6 +11,7 @@ const { ethers } = require('hardhat');
 const { deploySystem, artifactsFromDir } = require('../../src/deploy');
 const { ABIs } = require('../../src/contracts');
 const { ZKPClient, messageFromHash } = require('../../src/zkp');
+const { generateSecret, deriveRegistrySecrets } = require('../../src/secret');
 const { UserOpClient, getDefaultUserOp, getCallData, packUserOp, randomNonceKey } = require('../../src/userOp');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -119,8 +120,7 @@ describe('UserOpClient through a bundler', function () {
   this.timeout(300000);
   const artifacts = artifactsFromDir(path.join(ROOT, 'artifacts'));
   const zkp = new ZKPClient({ circuitsPath: path.join(ROOT, 'build', 'circuits') });
-  const SECRET = 'userop client member';
-  const NULLIFIER = 5n;
+  const MEMBER = deriveRegistrySecrets(generateSecret()); // the registered member's leaf inputs
   let operator;   // deploys, registers members, signs for the paymaster
   let member;     // pre-verifies the proof; also the stand-in bundler's submitter
   let c;
@@ -145,9 +145,7 @@ describe('UserOpClient through a bundler', function () {
   async function prove(op) {
     const userOpHash = client.getUserOpHash(op);
     const leaves = (await registry.queryFilter(registry.filters.UserRegistered())).map((event) => event.args.leaf);
-    const { proof } = await zkp.generateRegistrationProof({
-      secret: SECRET, nullifier: NULLIFIER, leaves, message: messageFromHash(userOpHash),
-    });
+    const { proof } = await zkp.generateRegistrationProof({ ...MEMBER, leaves, message: messageFromHash(userOpHash) });
     await (await runner.connect(member).preVerifySignature(proof, userOpHash)).wait();
     return userOpHash;
   }
@@ -166,7 +164,7 @@ describe('UserOpClient through a bundler', function () {
     entryPoint = at('EntryPoint', c.EntryPoint);
     runner = at('Runner', c.Runner[0]);
     registry = at('MerkleRegistry', c.Registry);
-    await (await registry.registerUser(await zkp.calculateLeaf(SECRET, NULLIFIER))).wait();
+    await (await registry.registerUser(await zkp.calculateLeaf(MEMBER.secret, MEMBER.nullifier))).wait();
     chainId = (await ethers.provider.getNetwork()).chainId;
     counterInit = (await (await ethers.getContractFactory('Counter')).getDeployTransaction(7)).data;
     bundler = await startBundler(entryPoint, member);

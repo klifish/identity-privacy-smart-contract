@@ -3,8 +3,8 @@ const circomlibjs = require("circomlibjs");
 const { ethers } = require("hardhat");
 const merkleTree = require('fixed-merkle-tree');
 const { setupHasher, hashLeftRight } = require('../scripts/utilities/hasher');
-const { computePedersenHash } = require("../scripts/utils");
-const { ZKPClient, messageFromHash } = require("../src/zkp");
+const { ZKPClient, messageFromHash, computeCommitment } = require("../src/zkp");
+const { generateSecret, deriveRegistrySecrets, deriveUserDataSecret } = require("../src/secret");
 const { randomNonceKey } = require("../src/userOp");
 const { CIRCUITS, EP_ARTIFACT, NO_FEES, proofVariants, buildUserOp, sponsorUserOp } = require("./testutils");
 
@@ -12,8 +12,8 @@ const { CIRCUITS, EP_ARTIFACT, NO_FEES, proofVariants, buildUserOp, sponsorUserO
 describe('Runner', function () {
     const SEED = "mimcsponge";
     const MERKLE_TREE_LEVEL = process.env.MERKLE_TREE_LEVEL
-    const SECRET = "hello world";
-    const NULLIFIER = 0n;
+    const SECRET = generateSecret(); // the registered member's
+    const MEMBER = deriveRegistrySecrets(SECRET);
     const zkp = new ZKPClient({ circuitsPath: CIRCUITS });
 
     let registerVerifier;
@@ -33,7 +33,7 @@ describe('Runner', function () {
         .sort((a, b) => Number(a.args.index - b.args.index))
         .map((event) => event.args.leaf);
     // Runner signature abi.encode(pA, pB, pC, root), made for `message`.
-    const registrationProof = async (secret, nullifier, message) =>
+    const registrationProof = async ({ secret, nullifier }, message) =>
         (await zkp.generateRegistrationProof({ secret, nullifier, leaves: await registeredLeaves(), message })).proof;
     const runnerOp = async (dest, value, func, overrides = {}) => buildUserOp(entryPointContract, await runner.getAddress(),
         runner.interface.encodeFunctionData("execute", [dest, value, func]), randomNonceKey(), overrides);
@@ -45,7 +45,7 @@ describe('Runner', function () {
     // The registered user proves membership for the operation's hash; `member` pre-verifies and submits it.
     async function preVerified(op) {
         const userOpHash = await entryPointContract.getUserOpHash(op);
-        await (await runner.connect(member).preVerifySignature(await registrationProof(SECRET, NULLIFIER, messageFromHash(userOpHash)), userOpHash)).wait();
+        await (await runner.connect(member).preVerifySignature(await registrationProof(MEMBER, messageFromHash(userOpHash)), userOpHash)).wait();
         return op;
     }
     // handleOps does not revert when the execution fails, so check the UserOperationEvent too.
@@ -161,7 +161,7 @@ describe('Runner', function () {
     });
 
     it("Should register a new user", async () => {
-        const leaf = await zkp.calculateLeaf(SECRET, NULLIFIER);
+        const leaf = await zkp.calculateLeaf(MEMBER.secret, MEMBER.nullifier);
 
         await expect(registry.registerUser(leaf)).to.emit(registry, 'UserRegistered').withArgs(leaf, 0);
     });
@@ -175,7 +175,7 @@ describe('Runner', function () {
     it("Should verify a registration proof only for the message it was made for", async () => {
         const message = messageFromHash(ethers.id("some operation"));
         const { proofComponents: { pA, pB, pC, pubSignals } } = await zkp.generateRegistrationProof({
-            secret: SECRET, nullifier: NULLIFIER, leaves: await registeredLeaves(), message,
+            ...MEMBER, leaves: await registeredLeaves(), message,
         });
 
         expect(await registry.verify(pA, pB, pC, pubSignals)).to.equal(true);
@@ -285,7 +285,7 @@ describe('Runner', function () {
     it("Should deploy a UserData through the Runner and call it once its code hash is allowed", async () => {
         const commitmentVerifier = await (await ethers.getContractFactory("CommitmentGroth16Verifier")).deploy();
         const deployTx = await (await ethers.getContractFactory("UserData")).getDeployTransaction(
-            await commitmentVerifier.getAddress(), await computePedersenHash(SECRET + "UserData"), "first");
+            await commitmentVerifier.getAddress(), await computeCommitment(deriveUserDataSecret(SECRET)), "first");
         const deployGas = ethers.concat([ethers.toBeHex(1_000_000, 16), ethers.toBeHex(3_000_000, 16)]); // UserData also deploys a Commitment
         const receipt = await submit(await preVerified(await runnerOp(ethers.ZeroAddress, 0, deployTx.data, { gasFees: NO_FEES, accountGasLimits: deployGas })));
         const deployed = receipt.logs.map((log) => { try { return runner.interface.parseLog(log); } catch { return null; } })
@@ -295,7 +295,7 @@ describe('Runner', function () {
 
         const updateOp = async () => {
             const data = `update ${Date.now()}`;
-            const { proof } = await zkp.generateCommitmentProof(SECRET, { domain: "UserData", message: await userData.updateMessage(data) });
+            const { proof } = await zkp.generateCommitmentProof(deriveUserDataSecret(SECRET), { message: await userData.updateMessage(data) });
             const updateGas = ethers.concat([ethers.toBeHex(1_000_000, 16), ethers.toBeHex(1_000_000, 16)]); // update verifies a Groth16 proof
             return { data, op: await runnerOp(await userData.getAddress(), 0, userData.interface.encodeFunctionData("update", [data, proof]), { gasFees: NO_FEES, accountGasLimits: updateGas }) };
         };
@@ -333,7 +333,7 @@ describe('Runner', function () {
     it("Should not let a proof (or a re-encoded copy) authorize another UserOperation", async () => {
         const attacker = (await ethers.getSigners())[3];
         const usersOp = await runnerOp(await counter.getAddress(), 0, increment(), { gasFees: NO_FEES });
-        const proof = await registrationProof(SECRET, NULLIFIER, messageFromHash(await entryPointContract.getUserOpHash(usersOp)));
+        const proof = await registrationProof(MEMBER, messageFromHash(await entryPointContract.getUserOpHash(usersOp)));
 
         const attackersOp = await runnerOp(await counter.getAddress(), 0, increment(), { gasFees: NO_FEES });
         const attackersHash = await entryPointContract.getUserOpHash(attackersOp);
@@ -347,15 +347,16 @@ describe('Runner', function () {
 
     // With one nonce sequence, the first operation to land would invalidate the other's nonce and proof.
     it("Should run operations that two users prepared at the same time (random nonce keys)", async () => {
-        await (await registry.registerUser(await zkp.calculateLeaf("second user", 1n))).wait();
+        const secondUser = deriveRegistrySecrets(generateSecret());
+        await (await registry.registerUser(await zkp.calculateLeaf(secondUser.secret, secondUser.nullifier))).wait();
         const countBefore = await counter.getCount();
         const opA = await runnerOp(await counter.getAddress(), 0, increment(), { gasFees: NO_FEES });
         const opB = await runnerOp(await counter.getAddress(), 0, increment(), { gasFees: NO_FEES });
         const hashA = await entryPointContract.getUserOpHash(opA);
         const hashB = await entryPointContract.getUserOpHash(opB);
 
-        await (await runner.preVerifySignature(await registrationProof(SECRET, NULLIFIER, messageFromHash(hashA)), hashA)).wait();
-        await (await runner.preVerifySignature(await registrationProof("second user", 1n, messageFromHash(hashB)), hashB)).wait();
+        await (await runner.preVerifySignature(await registrationProof(MEMBER, messageFromHash(hashA)), hashA)).wait();
+        await (await runner.preVerifySignature(await registrationProof(secondUser, messageFromHash(hashB)), hashB)).wait();
         await (await entryPointContract.handleOps([opA, opB], signer.address)).wait();
 
         expect(await counter.getCount()).to.equal(countBefore + 2n);

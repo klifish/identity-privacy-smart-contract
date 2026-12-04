@@ -25,10 +25,47 @@ npm link identity-privacy-sdk
 const sdk = require('identity-privacy-sdk');
 
 // Or import single modules
+const { generateSecret } = require('identity-privacy-sdk/secret');
 const { IdentityClient } = require('identity-privacy-sdk/identity');
 const { UserOpClient } = require('identity-privacy-sdk/userOp');
 const { ZKPClient } = require('identity-privacy-sdk/zkp');
 ```
+
+## Member secrets
+
+A member keeps one secret: 32 random bytes, written as `0x` followed by 64 hex digits. It is all a member needs to prove membership, use their accounts and update their UserData, so whoever holds it can act as the member: back it up, and keep it on the member's device.
+
+```javascript
+const { generateSecret } = require('identity-privacy-sdk/secret');
+
+const secret = generateSecret(); // 0x followed by 64 hex digits
+```
+
+The circuits never take the secret itself. Each use gets its own value derived from it. The identity functions derive these values themselves; the ZKP functions take them as arguments:
+
+| Use | Derived value (a bigint) | Public value made from it |
+| --- | --- | --- |
+| Membership | `deriveRegistrySecrets(secret)`, which returns `{ secret, nullifier }` | the registry leaf, Pedersen(secret ‖ nullifier) |
+| Commitment number `countId` of the member's account number `accountIndex` | `deriveAccountSecret(secret, { accountIndex, countId })` | that MyAccount commitment |
+| The member's UserData number `index` | `deriveUserDataSecret(secret, { index })` | that UserData's commitment |
+
+Each value is `keccak256(abi.encode("identity-privacy-sdk/v1", purpose, indices, secret)) mod 2^248`, where `indices` is a `uint256[]`:
+
+| purpose | indices |
+| --- | --- |
+| `"MerkleRegistry.secret"`, `"MerkleRegistry.nullifier"` | `[]` |
+| `"MyAccount"` | `[accountIndex, countId]` |
+| `"UserData"` | `[index]` |
+
+Why the values are derived:
+
+- Every value is below 2^248, which is below the field size p, so a circuit hashes exactly the number the SDK hashes. Nothing is reduced mod p on the way.
+- The values are independent of each other. The leaf and the commitments of one member cannot be linked to each other, and cannot be checked against guesses, without the secret. Hashing the secret with a suffix appended, as earlier versions of the SDK did, allowed both. Pedersen hashes of two inputs that differ only in a known part (such as the suffix) differ by a point anyone can compute, so anyone could link a member's account to their UserData and to their registry leaf, however random the secret was (`test/sdk/secret.test.js` runs this attack).
+- Never use a password or another string a person chose as the secret: anyone could check guesses offline against every public value made from it. An application that still derives the secret from a password must use a slow, salted key derivation function such as PBKDF2 or scrypt. The protection is then only as strong as the password.
+
+The secret alone is enough to find the member's accounts again. An account's address depends only on its first commitment and the salt, so for accountIndex 0, 1, 2, … the address is `await identityClient.getSender(await computeCommitment(deriveAccountSecret(secret, { accountIndex })), salt)`.
+
+Earlier versions of the SDK took a string as the secret, and a nullifier chosen by the caller. Leaves and commitments made that way are not recognized any more: such members register again with a generated secret.
 
 ## Modules
 
@@ -41,27 +78,30 @@ const { IdentityClient } = require('identity-privacy-sdk/identity');
 const identityClient = new IdentityClient({
   rpcUrl: 'https://polygon-amoy.g.alchemy.com/v2/YOUR_API_KEY',
   privateKey: 'YOUR_PRIVATE_KEY',
+  // or, instead of rpcUrl and privateKey, signer: an ethers signer connected to a provider
   accountFactoryAddress: '0x...',
   registryAddress: '0x...',
 });
 
-// Create a smart account
-const result = await identityClient.createSmartAccount('my-secret', {
+// Create one of the member's smart accounts (secret: see Member secrets)
+const result = await identityClient.createSmartAccount(secret, {
+  accountIndex: 0, // which of the member's accounts
   salt: 1,
-  countId: 0,
 });
-console.log('Smart Account:', result.address);
+console.log('Smart Account:', result.address, 'commitment:', result.commitment);
 
-// Register the user in the Merkle tree (only the registry's owner, the operator account that deployed it, can register)
-const registerResult = await identityClient.registerUser(
-  'my-secret',
-  0n // nullifier
-);
+// Register the member in the Merkle tree (only the registry's owner, the operator account that deployed it, can register)
+const registerResult = await identityClient.registerUser(secret);
 console.log('Registered, leaf:', registerResult.leaf);
 
 // Get all registered leaves
 const leaves = await identityClient.getRegisteredLeaves();
+
+// Prove membership, here for the Runner to execute this UserOperation
+const { serializedProof } = await identityClient.proveRegistration(secret, { message: messageFromHash(userOpHash) });
 ```
+
+The operator registers members by their leaf. A member who does not want to hand over the secret computes the leaf with `calculateLeaf(secret)` (from `identity-privacy-sdk/identity`) and passes only the leaf to the operator, which calls `registerUserWithLeaf(leaf)`.
 
 ### 2. UserOp: EIP-4337 operations
 
@@ -115,8 +155,11 @@ Every proof is bound to a `message` and authorizes only the one operation that m
 | An ERC-1271 signature (`isValidSignature`) | `await myAccount.signatureMessage(hash)` |
 | Updating a UserData | `await userData.updateMessage(newData)` |
 
+The ZKP functions take the values derived from the member's secret (see Member secrets), never the secret itself: they accept only field elements, bigints in [0, p).
+
 ```javascript
-const { ZKPClient, messageFromHash } = require('identity-privacy-sdk/zkp');
+const { ZKPClient, messageFromHash, computeCommitment } = require('identity-privacy-sdk/zkp');
+const { deriveRegistrySecrets, deriveAccountSecret, deriveUserDataSecret } = require('identity-privacy-sdk/secret');
 
 // Create a client
 const zkpClient = new ZKPClient({
@@ -126,8 +169,7 @@ const zkpClient = new ZKPClient({
 
 // Registration proof (Merkle tree membership), here for the Runner to execute this UserOperation
 const proof = await zkpClient.generateRegistrationProof({
-  secret: 'my-secret',
-  nullifier: 0n,
+  ...deriveRegistrySecrets(secret), // { secret, nullifier }: the inputs of the member's leaf
   leaves: [leaf1, leaf2, leaf3], // all registered leaves
   message: messageFromHash(userOpHash),
 });
@@ -135,11 +177,31 @@ const proof = await zkpClient.generateRegistrationProof({
 console.log('Runner signature:', proof.proof); // abi.encode(pA, pB, pC, root)
 console.log('Merkle root:', proof.root);
 
-// Commitment proof, e.g. for updating the data in a UserData
-const commitmentProof = await zkpClient.generateCommitmentProof('my-secret', {
-  domain: 'UserData',
+// A new UserData keeps the commitment of its value...
+const userDataValue = deriveUserDataSecret(secret, { index: 0 });
+const commitment = await computeCommitment(userDataValue); // the constructor's _commitment
+
+// ...and a commitment proof made with that value authorizes an update
+const commitmentProof = await zkpClient.generateCommitmentProof(userDataValue, {
   message: await userData.updateMessage(newData),
 });
+```
+
+A MyAccount's current commitment is number `countId() - 1` (0 when the account is created). A proof for the account is made with that commitment's value. A rotation installs commitment number `countId()`:
+
+```javascript
+const countId = await myAccount.countId();
+const current = deriveAccountSecret(secret, { accountIndex: 0, countId: countId - 1n });
+
+// authorize a UserOperation of the account
+const { proof: accountProof } = await zkpClient.generateCommitmentProof(current, { message: messageFromHash(userOpHash) });
+
+// rotate the commitment
+const next = await computeCommitment(deriveAccountSecret(secret, { accountIndex: 0, countId }));
+const { proof: rotationProof } = await zkpClient.generateCommitmentProof(current, {
+  message: await myAccount.rotationMessage(next),
+});
+await (await myAccount.UpdateCommitment(rotationProof, next)).wait();
 ```
 
 ### 4. Contracts: contract addresses
@@ -203,18 +265,14 @@ const record = await deploySystem(operatorSigner, {
 
 ```javascript
 const {
-  computePedersenHash,
   pedersenHashMultipleInputs,
   groth16ExportSolidityCallData,
   createProvider,
   createSigner,
 } = require('identity-privacy-sdk/utils');
 
-// Pedersen hash
-const hash = await computePedersenHash('my-secret');
-
-// Pedersen hash of several inputs
-const multiHash = await pedersenHashMultipleInputs([secret, nullifier]);
+// Pedersen hash of several inputs, each as 256 bits, little-endian (the packed point)
+const multiHash = await pedersenHashMultipleInputs([1n, 2n]);
 
 // Provider and signer
 const provider = createProvider('https://...');
@@ -241,17 +299,18 @@ async function main() {
   // 1. Create an Identity client
   const identityClient = new sdk.identity.IdentityClient(config);
 
-  // 2. Create a smart account
-  const secret = 'user-secret-phrase';
+  // 2. The member's secret: generated once, then kept by the member (see Member secrets)
+  const secret = sdk.generateSecret();
+
+  // 3. Create the member's first smart account
   const { address, deployed } = await identityClient.createSmartAccount(secret);
   console.log(`Smart account: ${address} (deployed: ${deployed})`);
 
-  // 3. Register in the Merkle tree (only the registry's owner can register)
-  const nullifier = 0n;
-  const { leaf, alreadyRegistered } = await identityClient.registerUser(secret, nullifier);
+  // 4. Register in the Merkle tree (only the registry's owner can register)
+  const { leaf, alreadyRegistered } = await identityClient.registerUser(secret);
   console.log(`Registered with leaf: ${leaf}`);
 
-  // 4. From now on, every operation through the Runner needs a proof made for its userOpHash: see the next section
+  // 5. From now on, every operation through the Runner needs a proof made for its userOpHash: see the next section
 }
 
 main().catch(console.error);
@@ -275,7 +334,7 @@ The order matters. The paymaster's signature covers the gas limits and fees, so 
 const sdk = require('identity-privacy-sdk');
 const { ethers } = require('ethers');
 
-async function sendUserOp(signer, operator, identityClient, secret, nullifier) {
+async function sendUserOp(signer, operator, identityClient, secret) {
   const userOpClient = new sdk.userOp.UserOpClient({
     rpcUrl: process.env.API_URL,
     bundlerUrl: process.env.BUNDLER_URL,
@@ -303,8 +362,7 @@ async function sendUserOp(signer, operator, identityClient, secret, nullifier) {
   const userOpHash = userOpClient.getUserOpHash(filledOp);
   const zkpClient = new sdk.zkp.ZKPClient({ circuitsPath: './build/circuits' });
   const { proof } = await zkpClient.generateRegistrationProof({
-    secret,
-    nullifier,
+    ...sdk.secret.deriveRegistrySecrets(secret),
     leaves: await identityClient.getRegisteredLeaves(),
     message: sdk.zkp.messageFromHash(userOpHash),
   });
@@ -365,6 +423,7 @@ npm run test:sdk
 
 # One module
 npm run test:utils       # helpers
+npm run test:secret      # member secrets and the derived values
 npm run test:identity    # identity module
 npm run test:userOp      # UserOperation module
 npm run test:zkp         # proof generation and verification
@@ -376,8 +435,9 @@ npm run test:contracts   # contracts module
 ```
 test/
 ├── sdk/
-│   ├── utils.test.js        # helpers (bitsToNum, computePedersenHash, etc.)
-│   ├── identity.test.js     # identity module (calculateLeaf, IdentityClient)
+│   ├── utils.test.js        # helpers (bitsToNum, pedersenHashMultipleInputs, etc.)
+│   ├── secret.test.js       # member secrets: format, derivation, the linking attack
+│   ├── identity.test.js     # identity module (calculateLeaf, IdentityClient against the contracts)
 │   ├── userOp.test.js       # UserOp (packUserOp, toRpcUserOp, getUserOpHash, etc.)
 │   ├── userOpClient.test.js # UserOpClient through a local stand-in bundler that runs handleOps
 │   ├── zkp.test.js          # proofs (registration, commitment, message required)
@@ -390,9 +450,10 @@ test/
 ### What the SDK tests cover
 
 - **Utils**: bit operations, Pedersen hashes, address conversion, etc.
-- **Identity**: Merkle leaf computation, client creation
+- **Secret**: the secret's format; the derived values are fixed by test vectors and the documented formula, are distinct, and stay below 2^248; the ZKP functions refuse the secret itself. The linking attack described in Member secrets links values made the earlier way and finds nothing between derived values
+- **Identity**: the member's leaf; the client creates accounts, registers members and proves membership against the contracts, and an account it creates accepts a proof made with the derived value
 - **UserOp**: UserOperation packing, hashing, encoding, the v0.7 RPC fields; the client fills, sends and follows a sponsored Runner operation through a stand-in bundler, and reports failed executions and bundler errors
-- **ZKP**: proofs are generated and verified locally; with a different message they fail verification
+- **ZKP**: proofs are generated and verified locally; with a different message they fail verification; the commitment a proof shows is `computeCommitment(value)` for values across the field
 - **Contracts**: address management; the ABIs are present and well-formed
 
 ## API reference

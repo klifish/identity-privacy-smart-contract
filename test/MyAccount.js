@@ -1,12 +1,11 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
-const { computePedersenHash } = require("../scripts/utils");
-const { ZKPClient, messageFromHash } = require("../src/zkp");
+const { ZKPClient, messageFromHash, computeCommitment } = require("../src/zkp");
+const { generateSecret, deriveAccountSecret, deriveUserDataSecret } = require("../src/secret");
 const { CIRCUITS, EP_ARTIFACT, proofVariants, buildUserOp } = require("./testutils");
 
 describe('MyAccount Smart Contract', function () {
-    const secret = "secret";
-    const countIdInitial = 0;
+    const secret = generateSecret(); // the member's
     const zkp = new ZKPClient({ circuitsPath: CIRCUITS });
     let entryPoint;
     let entryPointContract;
@@ -14,11 +13,15 @@ describe('MyAccount Smart Contract', function () {
     let myAccountFactory
     let myAccount
 
-    // The account's commitment is H(secret‖(countId-1)): the secret a proof needs right now.
-    const currentSecret = async () => secret + ((await myAccount.GetCountId()) - 1n);
+    // Commitment number n of the account is that of the value derived for countId n; the current
+    // one is number countId - 1, so countId tells the client which value a proof needs right now.
+    const valueFor = (countId) => deriveAccountSecret(secret, { countId });
+    const commitmentFor = async (countId) => computeCommitment(valueFor(countId));
+    const currentValue = async () => valueFor((await myAccount.GetCountId()) - 1n);
+    const anotherMembersCommitment = async () => computeCommitment(deriveAccountSecret(generateSecret()));
     // Commitment proof, abi.encode(pA, pB, pC), made for `message`.
-    const commitmentProof = async (secretString, message) =>
-        (await zkp.generateCommitmentProof(secretString, { message })).proof;
+    const commitmentProof = async (value, message) =>
+        (await zkp.generateCommitmentProof(value, { message })).proof;
 
     it("Should deploy the Verifier", async () => {
         const VerifierContract = await ethers.getContractFactory("CommitmentGroth16Verifier");
@@ -59,8 +62,8 @@ describe('MyAccount Smart Contract', function () {
     });
 
     it("Should get different account addresses for different salts", async () => {
-        const commitment1 = await computePedersenHash(secret);
-        const commitment2 = await computePedersenHash(secret + "1")
+        const commitment1 = await commitmentFor(0);
+        const commitment2 = await computeCommitment(deriveAccountSecret(secret, { accountIndex: 1 }));
 
         const addresses = new Set([
             await myAccountFactory.getSender(commitment1, 1),
@@ -73,7 +76,7 @@ describe('MyAccount Smart Contract', function () {
 
     it("Should create a new MyAccount", async () => {
 
-        const commitment = await computePedersenHash(secret + countIdInitial);
+        const commitment = await commitmentFor(0);
         const salt = 1;
 
         await myAccountFactory.createAccount(commitment, salt);
@@ -105,7 +108,7 @@ describe('MyAccount Smart Contract', function () {
 
 
         // Try to create another account with different commitment and same salt
-        const commitmentNew = await computePedersenHash(secret + "1" + countIdInitial);
+        const commitmentNew = await anotherMembersCommitment();
         await myAccountFactory.createAccount(commitmentNew, salt);
         filter = myAccountFactory.filters.AccountCreated();
         events = await myAccountFactory.queryFilter(filter);
@@ -117,30 +120,30 @@ describe('MyAccount Smart Contract', function () {
     // ERC-1271 replaces verifyOwnership: the verifier picks the hash, the account "signs" it with a proof.
     it("Should accept an ERC-1271 signature made for the given hash", async () => {
         const hash = ethers.id("login challenge 1");
-        const proof = await commitmentProof(await currentSecret(), await myAccount.signatureMessage(hash));
+        const proof = await commitmentProof(await currentValue(), await myAccount.signatureMessage(hash));
 
         expect(await myAccount.isValidSignature(hash, proof)).to.equal("0x1626ba7e");
     })
 
     it("Should reject an ERC-1271 signature for another hash or from another secret", async () => {
         const hash = ethers.id("login challenge 2");
-        const proof = await commitmentProof(await currentSecret(), await myAccount.signatureMessage(hash));
+        const proof = await commitmentProof(await currentValue(), await myAccount.signatureMessage(hash));
         expect(await myAccount.isValidSignature(ethers.id("another challenge"), proof)).to.equal("0xffffffff");
 
         // A proof for the plain hash (as one authorizing a UserOperation would be) is no signature over it.
-        const plain = await commitmentProof(await currentSecret(), messageFromHash(hash));
+        const plain = await commitmentProof(await currentValue(), messageFromHash(hash));
         expect(await myAccount.isValidSignature(hash, plain)).to.equal("0xffffffff");
 
-        const wrongSecret = await commitmentProof("not the secret", await myAccount.signatureMessage(hash));
+        const wrongSecret = await commitmentProof(deriveAccountSecret(generateSecret()), await myAccount.signatureMessage(hash));
         expect(await myAccount.isValidSignature(hash, wrongSecret)).to.equal("0xffffffff");
     })
 
     it("Should be able to update the commitment", async () => {
         const countId = await myAccount.GetCountId();
         const commitmentOld = await myAccount.GetCommitment();
-        const commitmentToBeUpdated = await computePedersenHash(secret + countId);
+        const commitmentToBeUpdated = await commitmentFor(countId);
 
-        const proof = await commitmentProof(secret + (countId - 1n), await myAccount.rotationMessage(commitmentToBeUpdated));
+        const proof = await commitmentProof(valueFor(countId - 1n), await myAccount.rotationMessage(commitmentToBeUpdated));
         await (await myAccount.UpdateCommitment(proof, commitmentToBeUpdated)).wait();
 
         const commitmentUpdated = await myAccount.GetCommitment();
@@ -149,12 +152,12 @@ describe('MyAccount Smart Contract', function () {
         expect(await myAccount.GetCountId()).to.be.equal(countId + 1n); // the rotation itself advances countId
     });
 
-    // Rotation must keep working with no manual step: countId tells the client which secret is current.
+    // Rotation must keep working with no manual step: countId tells the client which value is current.
     it("Should rotate the commitment again using the advanced countId", async () => {
         const countId = await myAccount.GetCountId();
-        const newCommitment = await computePedersenHash(secret + countId);
+        const newCommitment = await commitmentFor(countId);
 
-        const proof = await commitmentProof(secret + (countId - 1n), await myAccount.rotationMessage(newCommitment));
+        const proof = await commitmentProof(valueFor(countId - 1n), await myAccount.rotationMessage(newCommitment));
         await (await myAccount.UpdateCommitment(proof, newCommitment)).wait();
 
         expect(await myAccount.GetCommitment()).to.be.equal(newCommitment);
@@ -165,9 +168,9 @@ describe('MyAccount Smart Contract', function () {
     it("Should not let a rotation proof install another commitment or be replayed", async () => {
         const attacker = await ethers.provider.getSigner(2);
         const countId = await myAccount.GetCountId();
-        const ownersCommitment = await computePedersenHash(secret + countId);
-        const attackersCommitment = await computePedersenHash("attacker");
-        const proof = await commitmentProof(secret + (countId - 1n), await myAccount.rotationMessage(ownersCommitment));
+        const ownersCommitment = await commitmentFor(countId);
+        const attackersCommitment = await anotherMembersCommitment();
+        const proof = await commitmentProof(valueFor(countId - 1n), await myAccount.rotationMessage(ownersCommitment));
 
         // e.g. copied from the owner's pending transaction, as is or re-encoded
         const copies = { "as is": proof, ...(await proofVariants(proof, "commitment")) };
@@ -182,7 +185,7 @@ describe('MyAccount Smart Contract', function () {
         await expect(myAccount.UpdateCommitment(proof, ownersCommitment)).to.be.revertedWith("Invalid proof");
     });
 
-    // countId must move only together with the commitment, or clients derive the wrong secret and get locked out.
+    // countId must move only together with the commitment, or clients derive the wrong value and get locked out.
     it("Should not let anyone change countId outside UpdateCommitment", async () => {
         const attacker = await ethers.provider.getSigner(2);
         const countIdBefore = await myAccount.GetCountId();
@@ -200,7 +203,7 @@ describe('MyAccount Smart Contract', function () {
         const commitmentBefore = await myAccount.GetCommitment();
 
         await expect(
-            commitmentModule.connect(attacker).UpdateCommitment(await computePedersenHash("attacker"))
+            commitmentModule.connect(attacker).UpdateCommitment(await anotherMembersCommitment())
         ).to.be.revertedWith("Commitment: caller is not the owner");
 
         expect(await myAccount.GetCommitment()).to.be.equal(commitmentBefore);
@@ -253,7 +256,7 @@ describe('MyAccount Smart Contract', function () {
 
         const userDataContract = await ethers.getContractFactory("UserData");
         const verifierAddress = await verifier.getAddress();
-        const commitment = await computePedersenHash(secret);
+        const commitment = await computeCommitment(deriveUserDataSecret(secret));
         const deployUserData = await userDataContract.getDeployTransaction(verifierAddress, commitment, "My User Data");
 
         await (await myAccount.connect(await asEntryPoint()).execute(ethers.ZeroAddress, ethers.parseEther("0"), deployUserData.data)).wait();
@@ -272,7 +275,7 @@ describe('MyAccount Smart Contract', function () {
         const op = await buildUserOp(entryPointContract, await myAccount.getAddress(),
             myAccount.interface.encodeFunctionData("execute", [recipient, ethers.parseEther("0.5"), "0x"]));
         const userOpHash = await entryPointContract.getUserOpHash(op);
-        const proof = await commitmentProof(await currentSecret(), messageFromHash(userOpHash));
+        const proof = await commitmentProof(await currentValue(), messageFromHash(userOpHash));
 
         await (await myAccount.preVerifySignature(proof, userOpHash)).wait();
         await (await myAccount.preVerifySignature(proof, userOpHash)).wait(); // repeating (e.g. front-running) is a no-op
@@ -289,7 +292,7 @@ describe('MyAccount Smart Contract', function () {
             myAccount.interface.encodeFunctionData("execute", [to, ethers.parseEther("1"), "0x"]));
 
         const ownersOp = await opTo(ethers.Wallet.createRandom().address);
-        const proof = await commitmentProof(await currentSecret(), messageFromHash(await entryPointContract.getUserOpHash(ownersOp)));
+        const proof = await commitmentProof(await currentValue(), messageFromHash(await entryPointContract.getUserOpHash(ownersOp)));
 
         const attackersOp = await opTo(attacker.address);
         const attackersHash = await entryPointContract.getUserOpHash(attackersOp);

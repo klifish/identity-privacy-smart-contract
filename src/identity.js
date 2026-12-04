@@ -1,19 +1,14 @@
 /**
  * Identity Management Module
  *
- * Handles smart account creation and user registration
+ * Handles smart account creation and user registration. Every function takes the member's secret
+ * (see the secret module) and derives the values the circuits need from it.
  * @module identity
  */
 
 const { ethers } = require('ethers');
-const circomlibjs = require('circomlibjs');
-const ffjavascript = require('ffjavascript');
-const { isBrowser, pedersenHashMultipleInputs, computePedersenHash } = require('./utils');
-const { ZKPClient } = require('./zkp');
-
-const BN254_FIELD_PRIME = BigInt(
-  '21888242871839275222246405745257275088548364400416034343698204186575808495617'
-);
+const { ZKPClient, calculateLeaf: leafOf, computeCommitment } = require('./zkp');
+const { deriveRegistrySecrets, deriveAccountSecret } = require('./secret');
 
 // Contract ABIs (minimal interfaces)
 const MyAccountFactoryABI = [
@@ -39,15 +34,21 @@ class IdentityClient {
   /**
    * Create an IdentityClient instance
    * @param {Object} config - Configuration object
-   * @param {string} config.rpcUrl - RPC endpoint URL
-   * @param {string} config.privateKey - Admin/signer private key
+   * @param {ethers.Signer} [config.signer] - Signer connected to a provider (instead of rpcUrl and privateKey)
+   * @param {string} [config.rpcUrl] - RPC endpoint URL
+   * @param {string} [config.privateKey] - Admin/signer private key
    * @param {string} config.accountFactoryAddress - MyAccountFactory contract address
    * @param {string} config.registryAddress - MerkleRegistry contract address
    */
   constructor(config) {
-    this.provider = new ethers.JsonRpcProvider(config.rpcUrl);
-    const wallet = new ethers.Wallet(config.privateKey, this.provider);
-    this.signer = new ethers.NonceManager(wallet);
+    if (config.signer) {
+      if (!config.signer.provider) throw new Error('config.signer must be connected to a provider');
+      this.signer = config.signer;
+      this.provider = config.signer.provider;
+    } else {
+      this.provider = new ethers.JsonRpcProvider(config.rpcUrl);
+      this.signer = new ethers.NonceManager(new ethers.Wallet(config.privateKey, this.provider));
+    }
     this.accountFactoryAddress = config.accountFactoryAddress;
     this.registryAddress = config.registryAddress;
 
@@ -61,30 +62,12 @@ class IdentityClient {
   }
 
   /**
-   * Calculate Merkle tree leaf from user credentials
-   * @param {string} secret - User secret
-   * @param {bigint} nullifier - Nullifier value
-   * @returns {Promise<bigint>} - Leaf value
+   * The member's registry leaf
+   * @param {string} secret - the member's secret
+   * @returns {Promise<bigint>}
    */
-  async calculateLeaf(secretOrAddress, maybeSecret, maybeNullifier) {
-    const { secret, nullifier } = resolveSecretAndNullifier(
-      secretOrAddress,
-      maybeSecret,
-      maybeNullifier
-    );
-
-    const secretBigInt = normalizeToFieldElement(parseSecretToBigInt(secret));
-    const nullifierBigInt = normalizeToFieldElement(BigInt(nullifier));
-
-    const src = [secretBigInt, nullifierBigInt];
-    const srcHash = await pedersenHashMultipleInputs(src);
-
-    // The register circuit uses the x coordinate of the Pedersen point as the leaf.
-    const babyjub = await circomlibjs.buildBabyjub();
-    const hP = babyjub.unpackPoint(srcHash);
-    const leaf = babyjub.F.toObject(hP[0]);
-
-    return leaf;
+  async calculateLeaf(secret) {
+    return calculateLeaf(secret);
   }
 
   /**
@@ -98,29 +81,33 @@ class IdentityClient {
   }
 
   /**
-   * Create a new smart account
-   * @param {string} secret - User secret for commitment
+   * Create one of the member's smart accounts (MyAccount), with the commitment of
+   * deriveAccountSecret(secret, { accountIndex, countId: 0 })
+   * @param {string} secret - the member's secret
    * @param {Object} options - Options
+   * @param {number|bigint} options.accountIndex - which of the member's accounts (default: 0)
    * @param {number} options.salt - Salt value (default: 1)
    * @param {boolean} options.force - Force creation even if exists (default: false)
-   * @param {number} options.countId - Counter ID for commitment (default: 0)
-   * @returns {Promise<{address: string, deployed: boolean}>} - Result
+   * @returns {Promise<{address: string, deployed: boolean, commitment: bigint}>} - Result
    */
   async createSmartAccount(secret, options = {}) {
-    const { salt = 1, force = false, countId = 0 } = options;
+    if ('countId' in options) {
+      throw new Error('createSmartAccount: countId is no longer an option; accountIndex picks one of the member\'s accounts');
+    }
+    const { accountIndex = 0, salt = 1, force = false } = options;
 
-    const commitment = await computePedersenHash(secret + countId);
+    const commitment = await computeCommitment(deriveAccountSecret(secret, { accountIndex }));
     const predictedAddress = await this.accountFactory.getSender(commitment, salt);
     const code = await this.provider.getCode(predictedAddress);
 
     if (!force && code && code !== '0x') {
-      return { address: predictedAddress, deployed: false };
+      return { address: predictedAddress, deployed: false, commitment };
     }
 
     const tx = await this.accountFactory.createAccount(commitment, salt);
     await tx.wait();
 
-    return { address: predictedAddress, deployed: true };
+    return { address: predictedAddress, deployed: true, commitment };
   }
 
   /**
@@ -144,18 +131,12 @@ class IdentityClient {
   }
 
   /**
-   * Register user to Merkle tree
-   * @param {string} secret - User secret
-   * @param {bigint} nullifier - Nullifier value
+   * Register the member in the Merkle tree (the signer must be the registry owner)
+   * @param {string} secret - the member's secret
    * @returns {Promise<{success: boolean, leaf: bigint, alreadyRegistered: boolean}>}
    */
-  async registerUser(secretOrAddress, maybeSecret, maybeNullifier) {
-    const { secret, nullifier } = resolveSecretAndNullifier(
-      secretOrAddress,
-      maybeSecret,
-      maybeNullifier
-    );
-    const leaf = await this.calculateLeaf(secret, nullifier);
+  async registerUser(secret) {
+    const leaf = await calculateLeaf(secret);
     const result = await this.registerUserWithLeaf(leaf);
     return { ...result, leaf };
   }
@@ -191,39 +172,20 @@ class IdentityClient {
   }
 
   /**
-   * Generate a zero-knowledge proof that the user is registered, bound to a message
-   * Called as (secret, nullifier, options); the legacy (address, secret, nullifier, options) form,
-   * from when the leaf included the account address, is still accepted.
-   * @param {string} secret - User secret
-   * @param {bigint} nullifier - Nullifier value
+   * Generate a zero-knowledge proof that the member is registered, bound to a message
+   * @param {string} secret - the member's secret
    * @param {Object} options - Options
    * @param {string|bigint} options.message - What the proof authorizes (for a Runner UserOperation,
    *   its userOpHash)
-   * @param {string} [options.circuitsPath] - Path to circuits build folder
+   * @param {string} [options.circuitsPath] - Path to circuits build folder (default: build/circuits
+   *   in Node.js, /circuits in a browser)
    * @returns {Promise<{proof: Object, serializedProof: string, root: bigint, publicInputs: Array}>}
    */
-  async proveRegistration(...args) {
-    const legacy = args.length >= 3 && (typeof args[2] !== 'object' || args[2] === null);
-    const [secret, nullifier, options = {}] = legacy ? args.slice(1) : args;
-    let circuitsPath = options.circuitsPath;
-    if (!circuitsPath) {
-      if (isBrowser) {
-        circuitsPath = '/circuits';
-      } else {
-        const path = require('path');
-        circuitsPath = path.join(__dirname, '..', 'build', 'circuits');
-      }
-    }
-
-    // Get all registered leaves
-    const leaves = await this.getRegisteredLeaves();
-
-    // Create ZKP client and generate proof
-    const zkpClient = new ZKPClient({ circuitsPath });
+  async proveRegistration(secret, options = {}) {
+    const zkpClient = new ZKPClient({ circuitsPath: options.circuitsPath });
     const result = await zkpClient.generateRegistrationProof({
-      secret,
-      nullifier,
-      leaves,
+      ...deriveRegistrySecrets(secret),
+      leaves: await this.getRegisteredLeaves(),
       message: options.message,
     });
 
@@ -247,13 +209,12 @@ class IdentityClient {
 
   /**
    * Complete workflow: generate proof and verify on-chain
-   * @param {string} secret - User secret
-   * @param {bigint} nullifier - Nullifier value
+   * @param {string} secret - the member's secret
    * @param {Object} options - Options, including the required `message` (see proveRegistration)
    * @returns {Promise<{isValid: boolean, proof: Object, root: bigint}>}
    */
-  async proveAndVerifyRegistration(secret, nullifier, options = {}) {
-    const proofResult = await this.proveRegistration(secret, nullifier, options);
+  async proveAndVerifyRegistration(secret, options = {}) {
+    const proofResult = await this.proveRegistration(secret, options);
     const isValid = await this.verifyRegistration(proofResult.proof);
 
     return {
@@ -268,9 +229,9 @@ class IdentityClient {
 /**
  * Create smart account (standalone function)
  * @param {Object} config - Configuration
- * @param {string} secret - User secret
- * @param {Object} options - Options
- * @returns {Promise<{address: string, deployed: boolean}>}
+ * @param {string} secret - the member's secret
+ * @param {Object} options - Options, see IdentityClient.createSmartAccount
+ * @returns {Promise<{address: string, deployed: boolean, commitment: bigint}>}
  */
 async function createSmartAccount(config, secret, options = {}) {
   const client = new IdentityClient(config);
@@ -280,55 +241,34 @@ async function createSmartAccount(config, secret, options = {}) {
 /**
  * Register user (standalone function)
  * @param {Object} config - Configuration
- * @param {string} secret - User secret
- * @param {bigint} nullifier - Nullifier
+ * @param {string} secret - the member's secret
  * @returns {Promise<Object>}
  */
-async function registerUser(config, secretOrAddress, maybeSecret, maybeNullifier) {
+async function registerUser(config, secret) {
   const client = new IdentityClient(config);
-  const { secret, nullifier } = resolveSecretAndNullifier(
-    secretOrAddress,
-    maybeSecret,
-    maybeNullifier
-  );
-  return client.registerUser(secret, nullifier);
+  return client.registerUser(secret);
 }
 
 /**
- * Calculate leaf (standalone function)
- * @param {string} secret - User secret
- * @param {bigint} nullifier - Nullifier
+ * The member's registry leaf (standalone function)
+ * @param {string} secret - the member's secret
  * @returns {Promise<bigint>}
  */
-async function calculateLeaf(secretOrAddress, maybeSecret, maybeNullifier) {
-  const { secret, nullifier } = resolveSecretAndNullifier(
-    secretOrAddress,
-    maybeSecret,
-    maybeNullifier
-  );
-
-  const secretBigInt = normalizeToFieldElement(parseSecretToBigInt(secret));
-  const nullifierBigInt = normalizeToFieldElement(BigInt(nullifier));
-
-  const src = [secretBigInt, nullifierBigInt];
-  const srcHash = await pedersenHashMultipleInputs(src);
-
-  // The register circuit uses the x coordinate of the Pedersen point as the leaf.
-  const babyjub = await circomlibjs.buildBabyjub();
-  const hP = babyjub.unpackPoint(srcHash);
-  return babyjub.F.toObject(hP[0]);
+async function calculateLeaf(secret) {
+  const { secret: leafSecret, nullifier } = deriveRegistrySecrets(secret);
+  return leafOf(leafSecret, nullifier);
 }
 
 /**
  * Prove registration (standalone function)
  * @param {Object} config - Configuration
- * @param {...*} args - (secret, nullifier, options) as for IdentityClient.proveRegistration;
- *   options.message is required
+ * @param {string} secret - the member's secret
+ * @param {Object} options - see IdentityClient.proveRegistration; options.message is required
  * @returns {Promise<Object>}
  */
-async function proveRegistration(config, ...args) {
+async function proveRegistration(config, secret, options = {}) {
   const client = new IdentityClient(config);
-  return client.proveRegistration(...args);
+  return client.proveRegistration(secret, options);
 }
 
 /**
@@ -350,29 +290,3 @@ module.exports = {
   proveRegistration,
   verifyRegistration,
 };
-
-function resolveSecretAndNullifier(secretOrAddress, maybeSecret, maybeNullifier) {
-  if (arguments.length >= 3 && typeof maybeNullifier !== 'undefined') {
-    return { secret: maybeSecret, nullifier: maybeNullifier };
-  }
-  return { secret: secretOrAddress, nullifier: maybeSecret };
-}
-
-function normalizeToFieldElement(value) {
-  let v = BigInt(value) % BN254_FIELD_PRIME;
-  if (v < 0n) v += BN254_FIELD_PRIME;
-  return v;
-}
-
-function parseSecretToBigInt(secret) {
-  if (typeof secret === 'bigint') return secret;
-  const s = String(secret);
-  const hexMatch = s.match(/^(0x)?[0-9a-fA-F]+$/);
-  if (hexMatch) {
-    const hex = s.startsWith('0x') || s.startsWith('0X') ? s.slice(2) : s;
-    if (hex.length === 0) return 0n;
-    return BigInt(`0x${hex}`);
-  }
-  const secretBuff = new TextEncoder().encode(s);
-  return ffjavascript.utils.leBuff2int(secretBuff);
-}

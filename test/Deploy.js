@@ -2,9 +2,9 @@ const path = require("path");
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { deploySystem, artifactsFromDir, checkCircuitArtifacts, ENTRY_POINT_V07 } = require("../src/deploy");
-const { ZKPClient, messageFromHash } = require("../src/zkp");
+const { ZKPClient, messageFromHash, computeCommitment } = require("../src/zkp");
 const { randomNonceKey } = require("../src/userOp");
-const { computePedersenHash } = require("../src/utils");
+const { generateSecret, deriveRegistrySecrets, deriveAccountSecret, deriveUserDataSecret } = require("../src/secret");
 const { CIRCUITS, buildUserOp, sponsorUserOp } = require("./testutils");
 
 // The whole system deployed by deploySystem, then used the way the SDK uses it.
@@ -12,7 +12,7 @@ describe("deploySystem", function () {
     this.timeout(300000);
     const artifacts = artifactsFromDir(path.join(__dirname, "..", "artifacts"));
     const zkp = new ZKPClient({ circuitsPath: CIRCUITS });
-    const MEMBER_SECRET = "deployment test member";
+    const MEMBER_SECRET = generateSecret();
     let operator;
     let member;
     let record;
@@ -77,20 +77,21 @@ describe("deploySystem", function () {
         const registry = contract("MerkleRegistry", c.Registry);
         const runner = contract("Runner", c.Runner[0]);
         const entryPoint = contract("EntryPoint", c.EntryPoint);
-        await (await registry.registerUser(await zkp.calculateLeaf(MEMBER_SECRET, 1n))).wait();
+        const member = deriveRegistrySecrets(MEMBER_SECRET);
+        await (await registry.registerUser(await zkp.calculateLeaf(member.secret, member.nullifier))).wait();
         const leaves = async () => (await registry.queryFilter(registry.filters.UserRegistered())).map((event) => event.args.leaf);
         const proveMembership = async (message) =>
-            (await zkp.generateRegistrationProof({ secret: MEMBER_SECRET, nullifier: 1n, leaves: await leaves(), message })).proof;
+            (await zkp.generateRegistrationProof({ ...member, leaves: await leaves(), message })).proof;
         const runnerOp = (dest, func, callGas) => buildUserOp(entryPoint, c.Runner[0],
             runner.interface.encodeFunctionData("execute", [dest, 0, func]), randomNonceKey(), { accountGasLimits: gasLimits(1_000_000, callGas) });
 
         const deployTx = await (await ethers.getContractFactory("UserData")).getDeployTransaction(
-            c.CommitmentVerifier, await computePedersenHash(MEMBER_SECRET + "UserData"), "first");
+            c.CommitmentVerifier, await computeCommitment(deriveUserDataSecret(MEMBER_SECRET)), "first");
         const deployed = await run(runner, await runnerOp(ethers.ZeroAddress, deployTx.data, 3_000_000), proveMembership);
         const userData = contract("UserData", events(deployed, runner.interface, "ContractDeployed")[0].args.newContract);
 
         // allowed by the code hash deploySystem put on the allowlist
-        const { proof } = await zkp.generateCommitmentProof(MEMBER_SECRET, { domain: "UserData", message: await userData.updateMessage("second") });
+        const { proof } = await zkp.generateCommitmentProof(deriveUserDataSecret(MEMBER_SECRET), { message: await userData.updateMessage("second") });
         await run(runner, await runnerOp(await userData.getAddress(), userData.interface.encodeFunctionData("update", ["second", proof]), 1_000_000), proveMembership);
         expect(await userData.read()).to.equal("second");
         expect(ethers.keccak256(await ethers.provider.getCode(await userData.getAddress())))
@@ -99,16 +100,16 @@ describe("deploySystem", function () {
 
     it("lets a user run a MyAccount operation, sponsored by the paymaster", async () => {
         const c = record.contracts;
-        const secret = "deployment test account0"; // commitment of countId 0
+        const value = deriveAccountSecret(MEMBER_SECRET); // behind the new account's commitment, number 0
         const factory = contract("MyAccountFactory", c.AccountFactory);
-        const commitment = await computePedersenHash(secret);
+        const commitment = await computeCommitment(value);
         await (await factory.createAccount(commitment, 1)).wait();
         const account = contract("MyAccount", await factory.getSender(commitment, 1));
 
         const counterInit = (await (await ethers.getContractFactory("Counter")).getDeployTransaction(7)).data;
         const op = await buildUserOp(contract("EntryPoint", c.EntryPoint), await account.getAddress(),
             account.interface.encodeFunctionData("execute", [ethers.ZeroAddress, 0, counterInit]), 0n, { accountGasLimits: gasLimits(1_000_000, 1_000_000) });
-        const receipt = await run(account, op, async (message) => (await zkp.generateCommitmentProof(secret, { message })).proof);
+        const receipt = await run(account, op, async (message) => (await zkp.generateCommitmentProof(value, { message })).proof);
         expect(events(receipt, account.interface, "ContractDeployed")).to.have.length(1);
     });
 });

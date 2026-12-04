@@ -7,7 +7,6 @@ const {
   bitsToNum,
   numToBits,
   p256,
-  computePedersenHash,
   pedersenHashMultipleInputs,
   address2Uint8Array32,
 } = require('../../src/utils');
@@ -87,60 +86,6 @@ describe('Utils Module', function () {
     it('should handle string input', function () {
       const result = p256('255');
       assert.strictEqual(result.endsWith('ff'), true);
-    });
-  });
-
-  describe('computePedersenHash', function () {
-    it('should compute hash for a string', async function () {
-      const hash = await computePedersenHash('hello');
-      assert.strictEqual(typeof hash, 'bigint');
-      assert.strictEqual(hash > 0n, true);
-    });
-
-    it('should produce consistent results', async function () {
-      const hash1 = await computePedersenHash('test');
-      const hash2 = await computePedersenHash('test');
-      assert.strictEqual(hash1, hash2);
-    });
-
-    it('should produce different hashes for different inputs', async function () {
-      const hash1 = await computePedersenHash('hello');
-      const hash2 = await computePedersenHash('world');
-      assert.notStrictEqual(hash1, hash2);
-    });
-
-    it('should throw error for empty string', async function () {
-      await assert.rejects(
-        async () => computePedersenHash(''),
-        /Message must be a non-empty string/
-      );
-    });
-
-    it('should throw error for non-string input', async function () {
-      await assert.rejects(
-        async () => computePedersenHash(123),
-        /Message must be a non-empty string/
-      );
-    });
-
-    // Regression test: the stored commitment must equal the public signal of the commitment proof.
-    // It used to return the packed point, which differs whenever the sign bit of x is set (~half of all secrets).
-    it('should equal the commitment proof public signal for random secrets', async function () {
-      const fs = require('fs');
-      const path = require('path');
-      const crypto = require('crypto');
-      const { ZKPClient } = require('../../src/zkp');
-
-      const circuitsPath = path.join(__dirname, '..', '..', 'build', 'circuits');
-      if (!fs.existsSync(path.join(circuitsPath, 'commitment_final.zkey'))) this.skip(); // build/ is not in git
-
-      const zkp = new ZKPClient({ circuitsPath });
-      // 'secret1UserData' was affected by the old bug; the random secrets cover both cases.
-      const secrets = ['secret1UserData', ...Array.from({ length: 10 }, () => crypto.randomBytes(12).toString('hex'))];
-      for (const secret of secrets) {
-        const { publicInputs } = await zkp.generateCommitmentProof(secret, { message: 0n });
-        assert.strictEqual(await computePedersenHash(secret), BigInt(publicInputs[0]), `mismatch for "${secret}"`);
-      }
     });
   });
 

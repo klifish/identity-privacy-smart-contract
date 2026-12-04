@@ -61,29 +61,6 @@ async function pedersenHashMultipleInputs(inputs) {
 }
 
 /**
- * Compute Pedersen hash for a string message
- * @param {string} message - Message to hash
- * @returns {Promise<bigint>} - Hash result as BigInt
- */
-async function computePedersenHash(message) {
-  if (typeof message !== 'string' || message.length === 0) {
-    throw new Error('Message must be a non-empty string.');
-  }
-
-  const { pedersen, babyjub } = await initCrypto();
-
-  // Convert message to Uint8Array (padded to 32 bytes)
-  const encodedMessage = new TextEncoder().encode(message);
-  const encodedMessage32 = new Uint8Array(32);
-  encodedMessage32.set(encodedMessage);
-
-  // pedersen.hash() returns the packed point. The commitment circuit outputs its x coordinate
-  // (out[0]); the y coordinate alone would let two secrets collide (see circuits/commitment.circom).
-  const hashBuffer = pedersen.hash(encodedMessage32);
-  return babyjub.F.toObject(babyjub.unpackPoint(hashBuffer)[0]);
-}
-
-/**
  * Convert bits array to BigInt
  * @param {Array<number>} bits - Array of 0s and 1s
  * @returns {bigint} - Resulting number
@@ -214,7 +191,6 @@ module.exports = {
   isBrowser,
   initCrypto,
   pedersenHashMultipleInputs,
-  computePedersenHash,
   bitsToNum,
   numToBits,
   address2Uint8Array32,

@@ -13,10 +13,9 @@
  * operations.
  */
 const path = require('path');
-const crypto = require('crypto');
 const hre = require('hardhat');
-const { ZKPClient, messageFromHash } = require('../../src/zkp');
-const { computePedersenHash } = require('../../src/utils');
+const { ZKPClient, messageFromHash, computeCommitment } = require('../../src/zkp');
+const { generateSecret, deriveRegistrySecrets, deriveUserDataSecret } = require('../../src/secret');
 const { randomNonceKey } = require('../../src/userOp');
 const { artifactsFromDir, circuitArtifactHashes } = require('../../src/deploy');
 const { operatorSigner, LOCAL_NETWORKS } = require('./operator');
@@ -28,13 +27,6 @@ const NETWORK_NAMES = { polygonAmoy: 'amoy' };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const pol = (wei) => `${ethers.formatEther(wei)} POL`;
-
-// A secret only this run knows: UTF-8 (not hex-looking), short enough that secret + "UserData"
-// fits the 32 bytes of the commitment input.
-function newMemberSecret() {
-  const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
-  return 'smoke-' + Array.from(crypto.randomBytes(16), (byte) => alphabet[byte % alphabet.length]).join('');
-}
 
 function bundlerClient(url) {
   let id = 0;
@@ -115,9 +107,9 @@ async function main() {
   const runnerBefore = { balance: await ethers.provider.getBalance(c.Runner[0]), deposit: await entryPoint.balanceOf(c.Runner[0]) };
 
   // 1. a new member, registered by the operator
-  const secret = newMemberSecret();
-  const nullifier = BigInt(ethers.hexlify(crypto.randomBytes(31)));
-  const leaf = await zkp.calculateLeaf(secret, nullifier);
+  const secret = generateSecret(); // only this run knows it
+  const member = deriveRegistrySecrets(secret);
+  const leaf = await zkp.calculateLeaf(member.secret, member.nullifier);
   const registration = await (await registry.registerUser(leaf)).wait();
   console.log(`1. Registered a new member (tx ${registration.hash})`);
   let leaves = [];
@@ -180,7 +172,7 @@ async function main() {
 
     const packed = pack(op);
     const userOpHash = await entryPoint.getUserOpHash(packed);
-    const { proof } = await zkp.generateRegistrationProof({ secret, nullifier, leaves, message: messageFromHash(userOpHash) });
+    const { proof } = await zkp.generateRegistrationProof({ ...member, leaves, message: messageFromHash(userOpHash) });
     const preVerified = await (await runner.preVerifySignature(proof, userOpHash)).wait();
 
     let result;
@@ -219,7 +211,7 @@ async function main() {
 
   // 2. deploy a UserData through the Runner
   const userDataArtifact = artifacts('UserData');
-  const commitment = await computePedersenHash(secret + 'UserData');
+  const commitment = await computeCommitment(deriveUserDataSecret(secret));
   const initCode = (await new ethers.ContractFactory(userDataArtifact.abi, userDataArtifact.bytecode)
     .getDeployTransaction(c.CommitmentVerifier, commitment, 'first')).data;
   const deployed = await runOperation('2. Deployed a UserData through the Runner', ethers.ZeroAddress, initCode, 3_000_000n);
@@ -231,7 +223,7 @@ async function main() {
   if (codehash !== record.runnerAllowlist.codehashes.UserData) throw new Error(`UserData code hash ${codehash} is not the allowlisted one`);
 
   // 3. update it: allowed because of its code hash, authorized by the commitment proof
-  const { proof } = await zkp.generateCommitmentProof(secret, { domain: 'UserData', message: await userData.updateMessage('second') });
+  const { proof } = await zkp.generateCommitmentProof(deriveUserDataSecret(secret), { message: await userData.updateMessage('second') });
   await runOperation('3. Updated the UserData through the Runner', await userData.getAddress(),
     userData.interface.encodeFunctionData('update', ['second', proof]), 1_000_000n);
   if ((await userData.read()) !== 'second') throw new Error('UserData.read() did not return the update');

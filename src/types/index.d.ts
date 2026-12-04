@@ -34,15 +34,51 @@ export interface ContractConfig {
   commitmentVerifierAddress?: string;
 }
 
+// ============ Secret Module Types ============
+
+/** A new member secret: 32 random bytes, 0x followed by 64 hex digits */
+export declare function generateSecret(): string;
+
+/** Check a member secret (0x followed by 64 hex digits); returns it in lower case */
+export declare function parseSecret(secret: string): string;
+
+/** The inputs of the member's registry leaf, Pedersen(secret ‖ nullifier) */
+export declare function deriveRegistrySecrets(secret: string): { secret: bigint; nullifier: bigint };
+
+/**
+ * The value behind commitment number `countId` of the member's account number `accountIndex`:
+ * countId 0 when the account is created; the current commitment is number countId() - 1
+ */
+export declare function deriveAccountSecret(
+  secret: string,
+  options?: { accountIndex?: number | bigint; countId?: number | bigint }
+): bigint;
+
+/** The value behind the commitment of the member's UserData number `index` */
+export declare function deriveUserDataSecret(secret: string, options?: { index?: number | bigint }): bigint;
+
 // ============ Identity Module Types ============
 
+export interface IdentityClientConfig {
+  /** Signer connected to a provider (instead of rpcUrl and privateKey) */
+  signer?: ethers.Signer;
+  /** RPC endpoint URL */
+  rpcUrl?: string;
+  /** Admin/signer private key */
+  privateKey?: string;
+  /** MyAccountFactory contract address */
+  accountFactoryAddress: string;
+  /** MerkleRegistry contract address */
+  registryAddress: string;
+}
+
 export interface CreateAccountOptions {
+  /** Which of the member's accounts (default 0) */
+  accountIndex?: number | bigint;
   /** Salt value for deterministic address */
   salt?: number;
   /** Force creation even if already exists */
   force?: boolean;
-  /** Counter ID for commitment */
-  countId?: number;
 }
 
 export interface CreateAccountResult {
@@ -50,6 +86,16 @@ export interface CreateAccountResult {
   address: string;
   /** Whether the account was newly deployed */
   deployed: boolean;
+  /** The account's first commitment, computeCommitment(deriveAccountSecret(secret, { accountIndex })) */
+  commitment: bigint;
+}
+
+export interface RegistrationProofResult {
+  proof: ProofComponents;
+  /** The Runner signature: abi.encode(pA, pB, pC, root) */
+  serializedProof: string;
+  root: bigint;
+  publicInputs: string[];
 }
 
 export interface RegisterUserResult {
@@ -62,31 +108,46 @@ export interface RegisterUserResult {
 }
 
 export declare class IdentityClient {
-  constructor(config: SDKConfig & ContractConfig);
+  constructor(config: IdentityClientConfig);
 
-  /** Calculate Merkle tree leaf from credentials */
-  calculateLeaf(secret: string, nullifier: bigint): Promise<bigint>;
+  /** The member's registry leaf */
+  calculateLeaf(secret: string): Promise<bigint>;
 
   /** Get predicted smart account address */
   getSender(commitment: bigint | string, salt?: number): Promise<string>;
 
-  /** Create a new smart account */
+  /** Create one of the member's smart accounts */
   createSmartAccount(secret: string, options?: CreateAccountOptions): Promise<CreateAccountResult>;
 
   /** Register user to Merkle tree with leaf value (the signer must be the registry owner) */
   registerUserWithLeaf(leaf: bigint): Promise<{ success: boolean; alreadyRegistered: boolean }>;
 
-  /** Register user to Merkle tree (the signer must be the registry owner) */
-  registerUser(
-    secret: string,
-    nullifier: bigint
-  ): Promise<RegisterUserResult>;
+  /** Register the member in the Merkle tree (the signer must be the registry owner) */
+  registerUser(secret: string): Promise<RegisterUserResult>;
 
   /** Check if a root is known in the registry */
   isKnownRoot(root: bigint): Promise<boolean>;
 
   /** Get all registered leaves from the registry */
   getRegisteredLeaves(): Promise<bigint[]>;
+
+  /** Get current Merkle root from registry */
+  getCurrentRoot(): Promise<bigint>;
+
+  /** Prove that the member is registered, bound to options.message */
+  proveRegistration(
+    secret: string,
+    options: { message: string | bigint; circuitsPath?: string }
+  ): Promise<RegistrationProofResult>;
+
+  /** Verify a registration proof with the registry */
+  verifyRegistration(proof: ProofComponents): Promise<boolean>;
+
+  /** proveRegistration, then verifyRegistration */
+  proveAndVerifyRegistration(
+    secret: string,
+    options: { message: string | bigint; circuitsPath?: string }
+  ): Promise<{ isValid: boolean; proof: ProofComponents; root: bigint; publicInputs: string[] }>;
 }
 
 // ============ UserOp Module Types ============
@@ -260,7 +321,9 @@ export interface ProofComponents {
 }
 
 export interface RegistrationProofParams {
-  secret: string;
+  /** See deriveRegistrySecrets */
+  secret: bigint;
+  /** See deriveRegistrySecrets */
   nullifier: bigint;
   leaves: bigint[];
   /** What the proof authorizes; for a Runner UserOperation its userOpHash */
@@ -273,8 +336,6 @@ export interface CommitmentProofOptions {
    * signatureMessage or UserData.updateMessage returns
    */
   message: string | bigint;
-  /** Domain separator appended to the secret (e.g. 'UserData') */
-  domain?: string;
 }
 
 export interface ProofResult {
@@ -294,14 +355,17 @@ export declare class ZKPClient {
   /** Initialize the hasher for Merkle tree */
   initHasher(): Promise<{ hash: (left: bigint | string, right: bigint | string) => string }>;
 
-  /** Calculate Merkle tree leaf from credentials */
-  calculateLeaf(secret: string, nullifier: bigint): Promise<bigint>;
+  /** The registry leaf, Pedersen(secret ‖ nullifier).x (see deriveRegistrySecrets) */
+  calculateLeaf(secret: bigint, nullifier: bigint): Promise<bigint>;
 
   /** Generate registration proof (Merkle tree membership), bound to params.message */
   generateRegistrationProof(params: RegistrationProofParams): Promise<ProofResult>;
 
-  /** Generate commitment proof (knowledge of the secret), bound to options.message */
-  generateCommitmentProof(secret: string, options: CommitmentProofOptions): Promise<ProofResult>;
+  /**
+   * Generate commitment proof (knowledge of the value behind a commitment), bound to
+   * options.message; value: deriveAccountSecret(...) or deriveUserDataSecret(...)
+   */
+  generateCommitmentProof(value: bigint, options: CommitmentProofOptions): Promise<ProofResult>;
 
   /** Verify proof locally using verification key */
   verifyProofLocally(
@@ -318,9 +382,12 @@ export declare function generateRegistrationProof(
 
 export declare function generateCommitmentProof(
   config: { circuitsPath?: string },
-  secret: string,
+  value: bigint,
   options: CommitmentProofOptions
 ): Promise<ProofResult>;
+
+/** The commitment circuits/commitment.circom outputs for value: Pedersen(value).x */
+export declare function computeCommitment(value: bigint): Promise<bigint>;
 
 /** Reduce a 32-byte hash (e.g. a userOpHash) to the field element a proof commits to */
 export declare function messageFromHash(hash: string | bigint): bigint;
@@ -488,8 +555,6 @@ export declare function pedersenHashMultipleInputs(
   inputs: Array<bigint | string | number>
 ): Promise<Uint8Array>;
 
-export declare function computePedersenHash(message: string): Promise<bigint>;
-
 export declare function bitsToNum(bits: number[]): bigint;
 
 export declare function numToBits(inValue: bigint, n: number): number[];
@@ -523,14 +588,29 @@ declare const sdk: {
     checkCircuitArtifacts: typeof checkCircuitArtifacts;
     circuitArtifactHashes: typeof circuitArtifactHashes;
   };
+  secret: {
+    generateSecret: typeof generateSecret;
+    parseSecret: typeof parseSecret;
+    deriveRegistrySecrets: typeof deriveRegistrySecrets;
+    deriveAccountSecret: typeof deriveAccountSecret;
+    deriveUserDataSecret: typeof deriveUserDataSecret;
+  };
   identity: {
     IdentityClient: typeof IdentityClient;
-    createSmartAccount: typeof IdentityClient.prototype.createSmartAccount;
-    registerUser: typeof IdentityClient.prototype.registerUser;
-    calculateLeaf: (
+    createSmartAccount: (
+      config: IdentityClientConfig,
       secret: string,
-      nullifier: bigint
-    ) => Promise<bigint>;
+      options?: CreateAccountOptions
+    ) => Promise<CreateAccountResult>;
+    registerUser: (config: IdentityClientConfig, secret: string) => Promise<RegisterUserResult>;
+    /** The member's registry leaf */
+    calculateLeaf: (secret: string) => Promise<bigint>;
+    proveRegistration: (
+      config: IdentityClientConfig,
+      secret: string,
+      options: { message: string | bigint; circuitsPath?: string }
+    ) => Promise<RegistrationProofResult>;
+    verifyRegistration: (config: IdentityClientConfig, proof: ProofComponents) => Promise<boolean>;
   };
   userOp: {
     UserOpClient: typeof UserOpClient;
@@ -547,6 +627,9 @@ declare const sdk: {
   };
   zkp: {
     ZKPClient: typeof ZKPClient;
+    /** The registry leaf, Pedersen(secret ‖ nullifier).x (see deriveRegistrySecrets) */
+    calculateLeaf: (secret: bigint, nullifier: bigint) => Promise<bigint>;
+    computeCommitment: typeof computeCommitment;
     generateRegistrationProof: typeof generateRegistrationProof;
     generateCommitmentProof: typeof generateCommitmentProof;
     messageFromHash: typeof messageFromHash;
@@ -560,7 +643,6 @@ declare const sdk: {
   utils: {
     initCrypto: typeof initCrypto;
     pedersenHashMultipleInputs: typeof pedersenHashMultipleInputs;
-    computePedersenHash: typeof computePedersenHash;
     bitsToNum: typeof bitsToNum;
     numToBits: typeof numToBits;
     address2Uint8Array32: typeof address2Uint8Array32;
@@ -571,8 +653,13 @@ declare const sdk: {
   };
 
   // Convenience re-exports
-  createSmartAccount: typeof IdentityClient.prototype.createSmartAccount;
-  registerUser: typeof IdentityClient.prototype.registerUser;
+  generateSecret: typeof generateSecret;
+  createSmartAccount: (
+    config: IdentityClientConfig,
+    secret: string,
+    options?: CreateAccountOptions
+  ) => Promise<CreateAccountResult>;
+  registerUser: (config: IdentityClientConfig, secret: string) => Promise<RegisterUserResult>;
   generateProof: typeof generateRegistrationProof;
 };
 

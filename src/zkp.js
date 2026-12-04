@@ -8,14 +8,55 @@
 
 const snarkjs = require('snarkjs');
 const { ethers } = require('ethers');
-const ffjavascript = require('ffjavascript');
 const circomlibjs = require('circomlibjs');
 const MerkleTree = require('fixed-merkle-tree').MerkleTree;
-const { isBrowser, pedersenHashMultipleInputs, groth16ExportSolidityCallData } = require('./utils');
+const { isBrowser, initCrypto, pedersenHashMultipleInputs, groth16ExportSolidityCallData } = require('./utils');
 
 const FIELD_SIZE = BigInt(
   '21888242871839275222246405745257275088548364400416034343698204186575808495617'
 );
+
+/**
+ * Check a circuit input. The circuits take field elements derived from a member's secret (see the
+ * secret module), never the secret itself; nothing is reduced mod p here, so a value is hashed
+ * exactly as the circuit hashes it.
+ */
+function fieldElement(value, name) {
+  if (typeof value !== 'bigint' || value < 0n || value >= FIELD_SIZE) {
+    throw new TypeError(
+      `${name} must be a field element (a bigint in [0, p)): a value derived from the member's secret ` +
+      'with deriveRegistrySecrets, deriveAccountSecret or deriveUserDataSecret, not the secret itself'
+    );
+  }
+  return value;
+}
+
+// x coordinate of the Pedersen hash of the inputs, each as 256 bits, little-endian (Num2Bits(256)).
+// The circuits output x: the y coordinate alone is shared by (x, y) and (-x, y).
+async function pedersenX(inputs) {
+  const { babyjub } = await initCrypto();
+  return babyjub.F.toObject(babyjub.unpackPoint(await pedersenHashMultipleInputs(inputs))[0]);
+}
+
+/**
+ * The commitment circuits/commitment.circom outputs for `value`: Pedersen(value).x. MyAccount and
+ * UserData keep it, and accept a commitment proof made with the same value.
+ * @param {bigint} value - e.g. deriveAccountSecret(secret) or deriveUserDataSecret(secret)
+ * @returns {Promise<bigint>}
+ */
+async function computeCommitment(value) {
+  return pedersenX([fieldElement(value, 'value')]);
+}
+
+/**
+ * The registry leaf, as circuits/register.circom computes it: Pedersen(secret ‖ nullifier).x
+ * @param {bigint} secret - see deriveRegistrySecrets
+ * @param {bigint} nullifier - see deriveRegistrySecrets
+ * @returns {Promise<bigint>}
+ */
+async function calculateLeaf(secret, nullifier) {
+  return pedersenX([fieldElement(secret, 'secret'), fieldElement(nullifier, 'nullifier')]);
+}
 
 function hashLeftRightSync(hasher, left, right) {
   const { mimcsponge, F } = hasher;
@@ -148,29 +189,20 @@ class ZKPClient {
   }
 
   /**
-   * Calculate Merkle tree leaf from credentials
-   * @param {string} secret - User secret
-   * @param {bigint} nullifier - Nullifier value
-   * @returns {Promise<bigint>} - Leaf value
+   * The registry leaf: Pedersen(secret ‖ nullifier).x
+   * @param {bigint} secret - see deriveRegistrySecrets
+   * @param {bigint} nullifier - see deriveRegistrySecrets
+   * @returns {Promise<bigint>}
    */
   async calculateLeaf(secret, nullifier) {
-    const secretBigInt = normalizeToFieldElement(parseSecretToBigInt(secret));
-    const nullifierBigInt = normalizeToFieldElement(BigInt(nullifier));
-
-    const src = [secretBigInt, nullifierBigInt];
-    const srcHash = await pedersenHashMultipleInputs(src);
-
-    // The register circuit uses the x coordinate of the Pedersen point as the leaf.
-    const babyjub = await circomlibjs.buildBabyjub();
-    const hP = babyjub.unpackPoint(srcHash);
-    return babyjub.F.toObject(hP[0]);
+    return calculateLeaf(secret, nullifier);
   }
 
   /**
    * Generate registration proof (Merkle tree membership), bound to a message
    * @param {Object} params - Proof parameters
-   * @param {string} params.secret - User secret
-   * @param {bigint} params.nullifier - Nullifier
+   * @param {bigint} params.secret - see deriveRegistrySecrets
+   * @param {bigint} params.nullifier - see deriveRegistrySecrets
    * @param {Array<bigint>} params.leaves - All leaves in the tree
    * @param {string|bigint} params.message - What the proof authorizes; for a Runner UserOperation
    *   its userOpHash. The proof is invalid for any other message.
@@ -186,15 +218,11 @@ class ZKPClient {
 
     const merkleProof = await this.buildMerkleProof({ secret, nullifier, leaves });
 
-    // Prepare circuit input
-    const secretBigInt = normalizeToFieldElement(parseSecretToBigInt(secret));
-    const nullifierBigInt = normalizeToFieldElement(BigInt(nullifier));
-
     const input = {
       root: merkleProof.pathRoot,
       message,
-      nullifier: nullifierBigInt,
-      secret: secretBigInt,
+      nullifier,
+      secret,
       pathElements: merkleProof.pathElements,
       pathIndices: merkleProof.pathIndices,
     };
@@ -230,14 +258,17 @@ class ZKPClient {
   async buildMerkleProof(params) {
     const { secret, nullifier, leaves } = params;
 
-    const leaf = await this.calculateLeaf(secret, nullifier);
+    const leaf = await calculateLeaf(secret, nullifier);
     const hasher = await this.initHasher();
     const tree = new MerkleTree(this.merkleTreeLevel, leaves, {
       hashFunction: (left, right) => hashLeftRightSync(hasher, left, right),
     });
 
-    const merkleProof = tree.proof(leaf);
     const leafIndex = tree.indexOf(leaf);
+    if (leafIndex < 0) {
+      throw new Error('Not a member: the leaf of this secret and nullifier is not among the leaves');
+    }
+    const merkleProof = tree.proof(leaf);
 
     return {
       leaf,
@@ -249,30 +280,31 @@ class ZKPClient {
   }
 
   /**
-   * Generate commitment proof (knowledge of the secret behind a commitment), bound to a message
-   * @param {string} secret - User secret
+   * Generate commitment proof (knowledge of the value behind a commitment), bound to a message
+   * @param {bigint} value - the value behind the commitment: for a MyAccount
+   *   deriveAccountSecret(secret, { accountIndex, countId: countId() - 1 }), for a UserData
+   *   deriveUserDataSecret(secret, { index })
    * @param {Object} options - Options
    * @param {string|bigint} options.message - What the proof authorizes: the userOpHash of a
    *   MyAccount UserOperation, or what MyAccount.rotationMessage / signatureMessage or
    *   UserData.updateMessage returns. The proof is invalid for any other message.
-   * @param {string} [options.domain=''] - Domain separator appended to the secret (e.g. 'UserData')
    * @returns {Promise<{proof: string, proofComponents: Object, publicInputs: Array}>}
-   *   `proof` is abi.encode(pA, pB, pC); contracts supply the public signals themselves
+   *   `proof` is abi.encode(pA, pB, pC); contracts supply the public signals themselves.
+   *   publicInputs is [computeCommitment(value), message].
    */
-  async generateCommitmentProof(secret, options = {}) {
+  async generateCommitmentProof(value, options = {}) {
     if (typeof options !== 'object' || options === null) {
-      throw new Error('generateCommitmentProof(secret, { message, domain }): the second argument is an options object');
+      throw new Error('generateCommitmentProof(value, { message }): the second argument is an options object');
+    }
+    if ('domain' in options) {
+      throw new Error('options.domain is no longer supported: pass the value derived for the use, e.g. deriveUserDataSecret(secret)');
     }
     const message = requireMessage(options.message);
-    const domain = options.domain || '';
 
     const wasmPath = this._getCircuitPath('commitmentWasm');
     const zkeyPath = this._getCircuitPath('commitmentZkey');
 
-    const encodedMessage = new TextEncoder().encode(secret + domain);
-    const encodedMessageBigInt = ffjavascript.utils.leBuff2int(encodedMessage);
-
-    const input = { secret: encodedMessageBigInt, message };
+    const input = { secret: fieldElement(value, 'value'), message };
 
     const { proof, publicSignals } = await snarkjs.groth16.fullProve(input, wasmPath, zkeyPath);
 
@@ -312,25 +344,6 @@ class ZKPClient {
   }
 }
 
-function normalizeToFieldElement(value) {
-  let v = BigInt(value) % FIELD_SIZE;
-  if (v < 0n) v += FIELD_SIZE;
-  return v;
-}
-
-function parseSecretToBigInt(secret) {
-  if (typeof secret === 'bigint') return secret;
-  const s = String(secret);
-  const hexMatch = s.match(/^(0x)?[0-9a-fA-F]+$/);
-  if (hexMatch) {
-    const hex = s.startsWith('0x') || s.startsWith('0X') ? s.slice(2) : s;
-    if (hex.length === 0) return 0n;
-    return BigInt(`0x${hex}`);
-  }
-  const secretBuff = new TextEncoder().encode(s);
-  return ffjavascript.utils.leBuff2int(secretBuff);
-}
-
 /**
  * Generate registration proof (standalone function)
  * @param {Object} config - Configuration with circuitsPath or circuitFiles
@@ -345,17 +358,19 @@ async function generateRegistrationProof(config, params) {
 /**
  * Generate commitment proof (standalone function)
  * @param {Object} config - Configuration with circuitsPath or circuitFiles
- * @param {string} secret - User secret
- * @param {Object} options - { message, domain }, see ZKPClient.generateCommitmentProof
+ * @param {bigint} value - the value behind the commitment, see ZKPClient.generateCommitmentProof
+ * @param {Object} options - { message }, see ZKPClient.generateCommitmentProof
  * @returns {Promise<Object>}
  */
-async function generateCommitmentProof(config, secret, options = {}) {
+async function generateCommitmentProof(config, value, options = {}) {
   const client = new ZKPClient(config);
-  return client.generateCommitmentProof(secret, options);
+  return client.generateCommitmentProof(value, options);
 }
 
 module.exports = {
   ZKPClient,
+  calculateLeaf,
+  computeCommitment,
   generateRegistrationProof,
   generateCommitmentProof,
   messageFromHash,
