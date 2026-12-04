@@ -7,11 +7,17 @@
 
 const { isBrowser } = require('./utils');
 
+// The current Polygon Amoy deployment (written by scripts/deploy/deploy.js). Required rather than
+// read from disk so that bundlers include it and browser builds have the addresses as well.
+const AMOY_DEPLOYMENT = require('../deployments/amoy.json');
+
 /**
- * Default contract addresses for Polygon Amoy testnet
+ * Contract addresses of the current Polygon Amoy deployment: the record's contracts (Registry,
+ * Runner, VerifyingPaymaster, ...) and `entryPoint`, the ERC-4337 v0.7 EntryPoint.
  */
 const POLYGON_AMOY_ADDRESSES = {
-  entryPoint: '0x0000000071727De22E5E9d8BAf0edAc6f37da032', // EIP-4337 v0.7 EntryPoint
+  entryPoint: AMOY_DEPLOYMENT.contracts.EntryPoint,
+  ...AMOY_DEPLOYMENT.contracts,
 };
 
 /**
@@ -29,6 +35,8 @@ class ContractAddresses {
   constructor(config = {}) {
     this.addresses = config.addresses || {};
     this._cache = null;
+    // without a file system (browser), the default Amoy record comes from the bundled copy
+    this._useBundledAmoy = !config.deployedContractsPath && (config.network || 'amoy') === 'amoy';
 
     if (config.deployedContractsPath) {
       this.deployedContractsPath = config.deployedContractsPath;
@@ -48,7 +56,7 @@ class ContractAddresses {
     if (this._cache) return this._cache;
 
     if (isBrowser || !this.deployedContractsPath) {
-      this._cache = {};
+      this._cache = isBrowser && this._useBundledAmoy ? { ...AMOY_DEPLOYMENT.contracts } : {};
       return this._cache;
     }
 

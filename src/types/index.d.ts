@@ -270,7 +270,10 @@ export declare function messageFromHash(hash: string | bigint): bigint;
 // ============ Contracts Module Types ============
 
 export interface ContractAddressesConfig {
+  /** A deployment record to read (default: deployments/<network>.json) */
   deployedContractsPath?: string;
+  /** Network whose record to read by default (default 'amoy'; in a browser the bundled Amoy record) */
+  network?: string;
   addresses?: Record<string, string>;
 }
 
@@ -330,9 +333,10 @@ export declare const ABIs: {
   EntryPoint: string[];
 };
 
+/** The current Polygon Amoy deployment (deployments/amoy.json); `entryPoint` is the v0.7 EntryPoint */
 export declare const POLYGON_AMOY_ADDRESSES: {
   entryPoint: string;
-};
+} & DeploymentRecord['contracts'];
 
 export declare function createContractAddresses(config?: ContractAddressesConfig): ContractAddresses;
 

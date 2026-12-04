@@ -239,5 +239,21 @@ describe('Contracts Module', function () {
       assert.strictEqual(POLYGON_AMOY_ADDRESSES.entryPoint.startsWith('0x'), true);
       assert.strictEqual(POLYGON_AMOY_ADDRESSES.entryPoint.length, 42);
     });
+
+    it('should have the contracts of the current Amoy deployment, as the default manager does', function () {
+      const record = require('../../deployments/amoy.json');
+      const isAddress = (value) => /^0x[0-9a-fA-F]{40}$/.test(value);
+      for (const name of ['Hasher', 'RegisterVerifier', 'CommitmentVerifier', 'Registry', 'AccountFactory', 'RunnerFactory', 'VerifyingPaymaster']) {
+        assert.strictEqual(isAddress(POLYGON_AMOY_ADDRESSES[name]), true, name);
+        assert.strictEqual(POLYGON_AMOY_ADDRESSES[name], record.contracts[name]);
+      }
+      assert.strictEqual(POLYGON_AMOY_ADDRESSES.entryPoint, record.contracts.EntryPoint);
+      assert.deepStrictEqual(POLYGON_AMOY_ADDRESSES.Runner, record.contracts.Runner);
+
+      const contracts = new ContractAddresses();
+      assert.strictEqual(contracts.getRegistry(), record.contracts.Registry);
+      assert.strictEqual(contracts.getFirstRunner(), record.contracts.Runner[0]);
+      assert.strictEqual(contracts.getVerifyingPaymaster(), record.contracts.VerifyingPaymaster);
+    });
   });
 });

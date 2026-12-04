@@ -1,0 +1,36 @@
+{
+  "network": "amoy",
+  "gitCommit": "82f956c0f7b513c1d800d0e04aaf29a5d5cd4b9c",
+  "circuits": {
+    "register_js/register.wasm": "ba6552531c9b870366ce784714e30eee12d10a1faa19a09a85789c9255a7b7e2",
+    "register_final.zkey": "8ce8930c3883f3a6561dcbf43539c3c38cd9c64499f80a8f97bebf057832a930",
+    "register_vk.json": "41c16757da95579ab6627f9cd79903c187feb9319c6c8c9ccb95435d929787a5",
+    "commitment_js/commitment.wasm": "3246a3a1fa896837720a7e3527ec6a5ef0f07f845cfaff50132915c0c39b0818",
+    "commitment_final.zkey": "0f07dbc902431efabb1c1a9a75962c89e487f57e379bf966cfa5b60b1044cb43",
+    "commitment_vk.json": "290087a4f28e9569dc1c117f634f98f80d1dbf77598c9898e42aa61b7ca31d96"
+  },
+  "chainId": 80002,
+  "operator": "0x6eE4A41c2be8dc5116b78BE13FB8136BE3Ba4586",
+  "merkleTreeLevels": 20,
+  "contracts": {
+    "Hasher": "0x160bAfea068C7117406C5706b1E71D942b7ED5a4",
+    "RegisterVerifier": "0xbfBF81b9041Ab6D2679F438355F67EDd527EeC01",
+    "CommitmentVerifier": "0xc40c20B16aEfe30ba0D090657B89dC2F9abf890F",
+    "Registry": "0xC2BF9F1faf9658dBCF80E4491B2fD2a0c6aA0393",
+    "EntryPoint": "0x0000000071727De22E5E9d8BAf0edAc6f37da032",
+    "AccountFactory": "0x295d5fE449FBD857B831c5384B724c92541196Cf",
+    "RunnerFactory": "0xa4b5228F324909B541303f6c758D49d8b6Bd1A28",
+    "Runner": [
+      "0x31204AAce36F81d35D7a0DADcE8F192A31d74cbb"
+    ],
+    "VerifyingPaymaster": "0x947de0855FAc83B33766371B36Eea5A83b5B063d"
+  },
+  "runnerAllowlist": {
+    "codehashes": {
+      "UserData": "0x5679af26ed190f102f92eb9c1ed5433a9291e806c683234c632e6799a818c7a0"
+    },
+    "targets": {}
+  },
+  "startBlock": 54571179,
+  "deployedAt": "2026-12-04T14:19:54.936Z"
+}

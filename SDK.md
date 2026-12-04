@@ -144,7 +144,8 @@ const commitmentProof = await zkpClient.generateCommitmentProof('my-secret', {
 ```javascript
 const { ContractAddresses, ABIs } = require('identity-privacy-sdk/contracts');
 
-// 从部署记录加载地址（默认 deployments/amoy.json；network: 'localhost' 读 deployments/localhost.json）
+// 从部署记录加载地址（默认 deployments/amoy.json，即当前的 Amoy 部署；network: 'localhost' 读 deployments/localhost.json）
+// 浏览器里没有文件系统，默认使用打包进 SDK 的 Amoy 地址（同样来自 deployments/amoy.json，也导出为 POLYGON_AMOY_ADDRESSES）
 const contracts = new ContractAddresses({ network: 'amoy' });
 // 或指定记录文件
 // new ContractAddresses({ deployedContractsPath: '/path/to/deployments/amoy.json' });
@@ -172,7 +173,14 @@ npm run deploy:local                       # 本地节点（npx hardhat node）�
 PAYMASTER_DEPOSIT=5 npm run deploy:amoy    # Amoy，私钥取自 .env 的 PRIVATE_KEY，记录写到 deployments/amoy.json
 ```
 
-部署者（operator）同时是 Registry 的 owner（只有它能注册成员）、RunnerFactory 的 admin（维护 Runner 白名单、取钱）和 paymaster 的签名者。记录里还存着电路文件的 sha256：之后重跑时，如果本地 `build/circuits` 和记录不一致，脚本会拒绝继续。
+部署者（operator）同时是 Registry 的 owner（只有它能注册成员）、RunnerFactory 的 admin（维护 Runner 白名单、取钱）和 paymaster 的签名者。记录里还存着电路文件的 sha256：之后重跑时，如果本地 `build/circuits` 和记录不一致，脚本会拒绝继续。当前 Amoy 部署的电路文件（和链上 verifier 配套）作为 GitHub release `amoy-2026-12` 的附件发布，附 SHA256SUMS。
+
+部署后做一次冒烟测试，按应用的方式用一遍：operator 注册一个新成员，成员经 Runner 部署一个 UserData 再更新它，两次操作都由 paymaster 赞助；在公网上经 ERC-4337 bundler 提交，bundler 会检查 ERC-7562 的验证规则。每跑一次，注册表里多一个成员（它的 secret 不保留）。
+
+```bash
+npm run smoke:local    # 本地节点：没有 bundler，operator 直接调 handleOps
+npm run smoke:amoy     # Amoy：bundler 用 .env 的 BUNDLER_URL，默认是 Alchemy 的 URL（RPC 和 bundler 是同一个地址）
+```
 
 在代码里调用：
 

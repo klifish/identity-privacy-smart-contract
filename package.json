@@ -29,7 +29,8 @@
     "src/",
     "build/circuits/",
     "abi/",
-    "contracts/"
+    "contracts/",
+    "deployments/amoy.json"
   ],
   "keywords": [
     "blockchain",
