@@ -14,9 +14,13 @@ async function operatorSigner(hre) {
     const [signer] = await hre.ethers.getSigners();
     return signer;
   }
+  // hardhat.config.js leaves the URL and the accounts of polygonAmoy empty when .env lacks them
   const { url, accounts } = hre.network.config;
-  if (!Array.isArray(accounts) || accounts.length === 0) {
-    throw new Error(`Network ${hre.network.name} needs the operator key in accounts (PRIVATE_KEY in .env)`);
+  const missing = [];
+  if (!url) missing.push('an RPC URL (API_KEY or API_URL in .env)');
+  if (!Array.isArray(accounts) || accounts.length === 0) missing.push('the operator key (PRIVATE_KEY in .env)');
+  if (missing.length > 0) {
+    throw new Error(`Network ${hre.network.name} needs ${missing.join(' and ')}`);
   }
   return new hre.ethers.Wallet(accounts[0], new hre.ethers.JsonRpcProvider(url));
 }

@@ -11,7 +11,7 @@ const { CIRCUITS, EP_ARTIFACT, NO_FEES, proofVariants, buildUserOp, sponsorUserO
 
 describe('Runner', function () {
     const SEED = "mimcsponge";
-    const MERKLE_TREE_LEVEL = process.env.MERKLE_TREE_LEVEL
+    const MERKLE_TREE_LEVEL = 20; // the depth of the register circuit: Register(20) in circuits/register.circom
     const SECRET = generateSecret(); // the registered member's
     const MEMBER = deriveRegistrySecrets(SECRET);
     const zkp = new ZKPClient({ circuitsPath: CIRCUITS });

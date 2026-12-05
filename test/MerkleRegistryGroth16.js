@@ -15,7 +15,7 @@ const SEED = "mimcsponge";
 
 
 describe('Registry Smart Contract', function () {
-    const MERKLE_TREE_LEVEL = process.env.MERKLE_TREE_LEVEL
+    const MERKLE_TREE_LEVEL = 20; // the depth of the register circuit: Register(20) in circuits/register.circom
 
     let pedersen;
     let babyjub;

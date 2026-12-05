@@ -30,9 +30,12 @@ module.exports = {
       url: "http://127.0.0.1:8545",
       allowUnlimitedContractSize: true, // @kun For testing purposes, we allow unlimited contract sizes
     },
+    // Needs API_KEY (or API_URL) and PRIVATE_KEY from .env; only the deployment and the smoke test
+    // on Amoy use it. Without them it stays defined but empty, so that the tests and the local node
+    // need no .env, and scripts/deploy/operator.js says what is missing.
     polygonAmoy: {
-      url: API_URL,
-      accounts: [`${PRIVATE_KEY}`]
+      url: API_URL || '',
+      accounts: PRIVATE_KEY ? [PRIVATE_KEY] : [],
     }
   }
 };

@@ -37,13 +37,12 @@ Requires Node.js 18 or later.
 git clone https://github.com/klifish/identity-privacy-smart-contract.git
 cd identity-privacy-smart-contract
 npm install            # also builds the circuit files (npm run build)
-cp .env.example .env   # then fill in API_KEY and PRIVATE_KEY
 npm test
 ```
 
 `npm install` compiles the circuits and downloads the proving keys of the Amoy deployment (about 15 MB) from the release `amoy-2026-12`. It checks each file against the sha256 in `deployments/amoy.json`. It never makes a new trusted setup; [SDK.md](SDK.md#circuit-files) explains how to change a circuit.
 
-Hardhat reads `.env` for every command, so the tests need it too. They run on Hardhat's in-process network, so for the tests any `API_KEY` and any well-formed `PRIVATE_KEY` will do.
+The tests run on Hardhat's in-process network and need no `.env`. Deploying to Amoy and the smoke test there do, as do the older scripts in `scripts/` and the simulation: copy `.env.example` to `.env` and fill in `API_KEY` and `PRIVATE_KEY`.
 
 ## SDK
 

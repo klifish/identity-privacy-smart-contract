@@ -252,9 +252,11 @@ const registryContract = new ethers.Contract(registry, ABIs.MerkleRegistry, prov
 One function deploys the whole system: the verifiers, the Hasher, the Registry, the EntryPoint (an existing v0.7 EntryPoint on the chain is used as is), the two factories, one Runner, and the VerifyingPaymaster with its deposit; it then adds the UserData code hash to the Runner's allowlist. The record is saved after every step, and a contract that is in the record and has code on the chain is not deployed again, so after a failure you simply run it again. At the end it checks how the contracts are wired together, and generates proofs with `build/circuits` to confirm that the deployed verifiers accept them.
 
 ```bash
-npm run deploy:local                       # local node (npx hardhat node); record in deployments/localhost.json (not tracked by git)
-PAYMASTER_DEPOSIT=5 npm run deploy:amoy    # Amoy; key from PRIVATE_KEY in .env; record in deployments/amoy.json
+PAYMASTER_DEPOSIT=1 npm run deploy:local   # local node (npx hardhat node); record in deployments/localhost.json (not tracked by git)
+PAYMASTER_DEPOSIT=5 npm run deploy:amoy    # Amoy; API_KEY and PRIVATE_KEY from .env; record in deployments/amoy.json
 ```
+
+`PAYMASTER_DEPOSIT` (in ETH or POL, default 0) is the EntryPoint deposit the paymaster should hold; a run tops the deposit up to it. The paymaster pays the gas of the operations it sponsors from this deposit, so the smoke test below fails without one (AA31, paymaster deposit too low). The local node needs no `.env`; for Amoy, copy `.env.example` to `.env` and fill it in.
 
 The deployer (the operator) is also the owner of the Registry (only it can register members), the admin of the RunnerFactory (it maintains the Runner's allowlist and withdraws funds) and the paymaster's signer. The record also keeps the sha256 of the circuit files: if the local `build/circuits` differs from the record, a later run refuses to continue. The circuit files of the current Amoy deployment, the ones its verifiers accept, are attached to the GitHub release `amoy-2026-12` together with SHA256SUMS; `npm run build` fetches them (see Circuit files).
 
@@ -443,7 +445,7 @@ The Amoy deployment rejects proofs made with the new setup, and `npm run build` 
 
 ## Tests
 
-The tests use Mocha and run on Hardhat's in-process network, so no node needs to be running. Tests that generate proofs need the circuit files in `build/circuits`, matching the verifiers in `contracts/`: `npm install` builds them, as does `npm run build` (see Circuit files). Hardhat reads `.env` (see `.env.example`) for every command, the tests included: `API_KEY` (or `API_URL`) and `PRIVATE_KEY` must be set, though any well-formed values will do for the tests, and the contract tests read `MERKLE_TREE_LEVEL`.
+The tests use Mocha and run on Hardhat's in-process network, so no node needs to be running. Tests that generate proofs need the circuit files in `build/circuits`, matching the verifiers in `contracts/`: `npm install` builds them, as does `npm run build` (see Circuit files). The tests need no `.env`.
 
 ```bash
 # All tests (contracts and SDK)
