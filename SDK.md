@@ -47,7 +47,7 @@ import sdk from 'identity-privacy-sdk';
 import { ZKPClient } from 'identity-privacy-sdk/zkp';
 ```
 
-The modules are `secret`, `identity`, `userOp`, `zkp`, `contracts`, `utils`, `deploy` and `operator`; each is also an entry point of its own. The package includes TypeScript declarations.
+The modules are `secret`, `identity`, `userOp`, `zkp`, `contracts`, `utils`, `deploy`, `operator` and `member`; each is also an entry point of its own. The package includes TypeScript declarations.
 
 ## Member secrets
 
@@ -262,7 +262,7 @@ PAYMASTER_DEPOSIT=5 npm run deploy:amoy    # Amoy; API_KEY and PRIVATE_KEY from 
 
 The deployer (the operator) is also the owner of the Registry (only it can register members), the admin of the RunnerFactory (it maintains the Runner's allowlist and withdraws funds) and the paymaster's signer. The record also keeps the sha256 of the circuit files: if the local `build/circuits` differs from the record, a later run refuses to continue. The circuit files of the current Amoy deployment, the ones its verifiers accept, are attached to the GitHub release `amoy-2026-12` together with SHA256SUMS; `npm run build` fetches them (see Circuit files).
 
-After deploying, run the smoke test, which uses the system the way an application does: the operator registers a new member, and the member deploys a UserData through the Runner and then updates it, both operations sponsored by the paymaster. On a public network the operations go through an ERC-4337 bundler, which checks the ERC-7562 validation rules. Every run adds a member to the registry (its secret is not kept).
+After deploying, run the smoke test, which uses the system the way an application does, with `OperatorClient` and `MemberClient`: the operator registers a new member, and the member creates a UserData through the Runner and then updates it, both operations sponsored by the paymaster. On a public network the operations go through an ERC-4337 bundler, which checks the ERC-7562 validation rules. Every run adds a member to the registry (its secret is not kept).
 
 ```bash
 npm run smoke:local    # local node: no bundler, the operator calls handleOps itself
@@ -380,7 +380,67 @@ If a step fails, the error says which steps were done. The paymaster's signer ca
 
 An `OperatorClient` sends its transactions one at a time, each after the previous one is mined, so requests it handles at the same time never get the same nonce. Two clients or processes with the same key could, so run one `OperatorClient` per key.
 
-### 6. Utils: helpers
+### 6. Member: the member's device
+
+`MemberClient` does the member's part of the work, on the member's device. It holds the member's secret and makes the proofs. For an operation through the Runner, it asks the operator to prepare the call, checks the operation the operator returns, proves membership for the operation's hash, and asks the operator to submit it (see 5. Operator). The secret never leaves the device.
+
+```javascript
+const { ethers } = require('ethers');
+const { MemberClient } = require('identity-privacy-sdk/member');
+
+const member = new MemberClient({
+  secret,                                        // the member's secret (see Member secrets)
+  operator: 'https://example.org/operator',      // the operator's server (OperatorClient.handle)
+  provider: new ethers.JsonRpcProvider(rpcUrl),  // only reads, so any RPC endpoint of the chain will do
+  // deployment: the deployment record, by default AMOY_DEPLOYMENT
+});
+
+// To become a member, hand the leaf to the operator, who decides whether to register it
+const leaf = await member.getLeaf();
+
+// Once registered: a UserData, created and updated through the Runner
+const { address } = await member.createUserData('first');
+await member.updateUserData(address, 'second');
+
+// Any allowlisted contract, called or deployed through the Runner
+await member.callThroughRunner(counterAddress, counter.interface.encodeFunctionData('increment'));
+const { address: deployed } = await member.deployThroughRunner(initCode);
+
+// An ERC-1271 signature by the member's account number 0 (no transaction)
+const { account, signature } = await member.signAsAccount(challenge);
+```
+
+Each operation returns `submit`'s result: `userOpHash`, `transactionHash`, `success`, `actualGasCost` and the rest (see 5. Operator). A deployment also returns the new contract's `address`. If the operator refuses, the method throws an `OperatorError` with the operator's code.
+
+**What the member checks.** A proof authorizes whatever operation it is made for, so the member proves only after checking the operation the operator prepared:
+
+- the sender is the Runner and the paymaster is the one in the deployment record;
+- the callData is the call the member asked for;
+- there is no initCode (`factory`), and the signature field is empty.
+
+The member computes the userOpHash itself, from the record's EntryPoint and chain id. `updateUserData` and `signAsAccount` also compute the message they prove for (`UserData.updateMessage`, `MyAccount.signatureMessage`) for the address they are given, instead of asking the contract there. Otherwise a contract that only pretends to be a UserData or an account could answer with the message of the member's real one. In addition:
+
+- `updateUserData` checks that the contract has the UserData code of the deployment, and that it is the member's UserData number `index`;
+- `signAsAccount` uses the account's current commitment, number `countId - 1`, and checks the signature with `isValidSignature` before returning it.
+
+**The provider** only reads:
+
+- the registered leaves, from the registry's events since the record's `startBlock`;
+- the state of UserData and MyAccount contracts.
+
+Without a provider, the leaves come from the operator (the `leaves` request), and `updateUserData` and `signAsAccount` cannot be used. Leaves from the operator are only as good as the operator. One that left out the latest leaves would have the member prove against an older root, which the registry accepts among its last 30 roots. Since the root is public, that would narrow down the members the proof could come from.
+
+**The operator** can be given in three forms:
+
+- a URL. Requests go to it as POSTs of `{ method, params }` in JSON. For other options, such as an application's session header, pass `httpOperator(url, { headers })` instead;
+- an `OperatorClient` in the same process, e.g. in a script or a test;
+- a function `(method, params) => result`, for any other transport. It must throw for an error answer.
+
+`createUserData` deploys the UserData bytecode that the package carries, in `src/artifacts/UserData.json`; `npm run sdk:artifacts` copies it from the compiled contract. The Runner allows calls to UserData by its code hash, so `createUserData` refuses a deployment record that allows another code hash: the member could not update such a UserData.
+
+The member module does not run operations of a MyAccount itself (`execute`, or rotating its commitment). For those, use the steps of 3. ZKP.
+
+### 7. Utils: helpers
 
 ```javascript
 const {
@@ -449,7 +509,7 @@ A contract called through the Runner sees the Runner as `msg.sender` for every m
 
 The order matters. The paymaster's signature covers the gas limits and fees, so the operator signs after `fillUserOp`. The proof is bound to the userOpHash, which covers the paymaster data, so it is generated last. The userOpHash does not cover the `signature` field, so there is no circular dependency. Leave that field empty: validation only checks the pre-verification record, and a longer field than at the gas estimate would need more preVerificationGas.
 
-The example shows every step in one place. In an application, the operator's server does steps 2, 3, 5 and 6 with `OperatorClient` (see 5. Operator), and the member does steps 1 and 4.
+The example shows every step in one place. In an application, `OperatorClient` and `MemberClient` do these steps (see 5. Operator and 6. Member). The operator's server does steps 2, 3, 5 and 6, and the member's device steps 1 and 4.
 
 ```javascript
 const sdk = require('identity-privacy-sdk');
@@ -563,6 +623,7 @@ npm run test:userOp      # UserOperation module
 npm run test:zkp         # proof generation and verification
 npm run test:contracts   # contracts module
 npm run test:operator    # operator module
+npm run test:member      # member module
 ```
 
 ### Test layout
@@ -578,6 +639,7 @@ test/
 │   ├── zkp.test.js          # proofs (registration, commitment, message required)
 │   ├── contracts.test.js    # contracts module (ContractAddresses, ABIs)
 │   ├── operator.test.js     # OperatorClient: prepare, submit, the JSON interface, the operator's management
+│   ├── member.test.js       # MemberClient through an operator's HTTP server: Runner operations, UserData, ERC-1271
 │   └── bundlerStub.js       # the stand-in bundler of userOpClient.test.js and operator.test.js
 ├── simulation/UserData.js   # the UserData contract
 ├── testutils.js             # helpers shared by the contract tests
@@ -597,6 +659,14 @@ test/
   - `submit`: the operator sends through the stand-in bundler (and sends again after AA24) or calls handleOps itself, and reports failed executions. It refuses operations it did not sign, changed or expired operations, invalid proofs, and calls taken off the allowlist.
   - `handle` answers with the documented status codes.
   - Registration, the allowlist, the funds and the handover of the role.
+- **Member**: against the deployed contracts and an `OperatorClient` served over HTTP:
+  - the member creates and updates a UserData, and calls and deploys contracts through the Runner;
+  - it refuses to update a UserData of another index, of another member, or of other code, before anything is sent;
+  - it does not prove an operation that the operator changed (sender, callData, factory, paymaster or signature);
+  - it passes on the operator's refusals and failed executions;
+  - without a provider, it takes the leaves from the operator;
+  - its ERC-1271 signatures are accepted by the member's account, and only for the signed hash;
+  - the UserData bytecode it carries is the compiled contract, with the code hash that the Amoy deployment allows.
 
 ## API reference
 

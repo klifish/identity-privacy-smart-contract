@@ -50,29 +50,46 @@ The tests run on Hardhat's in-process network and need no `.env`. Deploying to A
 npm install identity-privacy-sdk ethers   # once published; see SDK.md for other ways
 ```
 
+The operator's server holds the operator's key. It sponsors members' operations and serves them over HTTP, here with Express:
+
 ```javascript
 const { ethers } = require('ethers');
-const sdk = require('identity-privacy-sdk');
+const { OperatorClient } = require('identity-privacy-sdk/operator');
 
-async function main() {
-  const provider = new ethers.JsonRpcProvider(process.env.API_URL);
-  const operator = new ethers.Wallet(process.env.PRIVATE_KEY, provider);
-  const { AccountFactory, Registry } = sdk.contracts.POLYGON_AMOY_ADDRESSES;
-  const identity = new sdk.identity.IdentityClient({
-    signer: operator,
-    accountFactoryAddress: AccountFactory,
-    registryAddress: Registry,
-  });
+const provider = new ethers.JsonRpcProvider(process.env.API_URL);
+const operator = new OperatorClient({
+  signer: new ethers.Wallet(process.env.PRIVATE_KEY, provider),
+  bundlerUrl: process.env.API_URL, // Alchemy serves the bundler at the RPC URL
+});
 
-  const secret = sdk.generateSecret();                           // the member keeps this
-  const { address } = await identity.createSmartAccount(secret); // the member's first account
-  await identity.registerUser(secret);                           // only the registry's owner may register
-}
+app.post('/operator', express.json(), async (req, res) => {
+  const { status, body } = await operator.handle(req.body);
+  res.status(status).json(body);
+});
 
-main().catch(console.error);
+// Admitting a member, behind the application's own authentication
+await operator.registerMember(leaf);
 ```
 
-[SDK.md](SDK.md) documents the SDK: member secrets, the modules, sending a UserOperation through the Runner, the operator's server, and deploying the whole system.
+The member's device holds the member's secret, which never leaves it:
+
+```javascript
+const { ethers } = require('ethers');
+const { MemberClient } = require('identity-privacy-sdk/member');
+const { generateSecret } = require('identity-privacy-sdk/secret');
+
+const member = new MemberClient({
+  secret: generateSecret(), // made once, then kept by the member
+  operator: 'https://example.org/operator',
+  provider: new ethers.JsonRpcProvider(rpcUrl), // reads the chain
+});
+
+const leaf = await member.getLeaf();                      // handed to the operator to register
+const { address } = await member.createUserData('first'); // through the shared Runner, sponsored
+await member.updateUserData(address, 'second');           // authorized by a proof made with the secret
+```
+
+[SDK.md](SDK.md) documents the SDK: member secrets, the modules, the operator's server and the member's device, sending a UserOperation through the Runner step by step, and deploying the whole system.
 
 ## Security
 

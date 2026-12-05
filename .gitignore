@@ -1,6 +1,7 @@
 node_modules
 cache
-artifacts
+# Hardhat's build output (src/artifacts is the SDK's copy of what it needs, and is tracked)
+/artifacts
 .env
 build
 simulation/wallets.json

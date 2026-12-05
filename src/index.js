@@ -15,6 +15,7 @@ const contracts = require('./contracts');
 const utils = require('./utils');
 const deploy = require('./deploy');
 const operator = require('./operator');
+const member = require('./member');
 
 // Shorthand properties below, so that Node.js finds every name for `import { ... }` from an ES module
 const { generateSecret } = secret;
@@ -28,6 +29,9 @@ module.exports = {
 
   // The operator's server: sponsoring, pre-verifying and submitting members' operations
   operator,
+
+  // The member's device: operations through the Runner, UserData, ERC-1271 signatures
+  member,
 
   // Member secrets and the values derived from them
   secret,

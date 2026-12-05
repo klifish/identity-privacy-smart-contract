@@ -89,7 +89,7 @@ export interface OperatorResponse {
   /** { result } or { error: { code, message, data? } }; numbers as hex quantities */
   body: {
     result?: unknown;
-    error?: { code: OperatorErrorCode | 'INTERNAL'; message: string; data?: unknown };
+    error?: { code: OperatorErrorCode; message: string; data?: unknown };
   };
   /** For a status of 500: the error, for the server's log (not for the client) */
   cause?: unknown;
@@ -103,14 +103,16 @@ export type OperatorErrorCode =
   | 'NOT_SPONSORED'
   | 'EXPIRED'
   | 'INVALID_PROOF'
-  | 'EXECUTION_FAILED';
+  | 'EXECUTION_FAILED'
+  /** Only in an answer (handle, or what the member module receives): any other error, status 500 */
+  | 'INTERNAL';
 
 /** A refused request, or an operation whose execution failed (EXECUTION_FAILED, result in data) */
 export declare class OperatorError extends Error {
   constructor(code: OperatorErrorCode, message: string, data?: unknown);
   code: OperatorErrorCode;
   data?: unknown;
-  /** The HTTP status handle() answers with: 422 for EXECUTION_FAILED, 400 otherwise */
+  /** The HTTP status handle() answers with: 422 for EXECUTION_FAILED, 500 for INTERNAL, 400 otherwise */
   readonly status: number;
 }
 

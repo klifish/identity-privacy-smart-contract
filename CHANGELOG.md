@@ -26,7 +26,7 @@ The first release of the SDK. The code as it was for the BRAINS 2025 paper is th
 ### Deployment
 
 - A new Polygon Amoy deployment, by a new operator (`0x6eE4A41c2be8dc5116b78BE13FB8136BE3Ba4586`) from block 54571179. Its addresses are in `deployments/amoy.json` and `POLYGON_AMOY_ADDRESSES`. `deployments/amoy-history.json` lists the earlier deployments for reference only.
-- `deploySystem` (`identity-privacy-sdk/deploy`, `npm run deploy:amoy`) replaces the earlier deploy scripts and address files.
+- `deploySystem` (`identity-privacy-sdk/deploy`, `npm run deploy:amoy`) replaces the earlier deploy scripts and address files. The smoke test (`npm run smoke:local`, `smoke:amoy`) uses a deployment through `OperatorClient` and `MemberClient`.
 - The circuit files of the deployment are attached to the GitHub release `amoy-2026-12`. `npm run build` compiles the circuits and fetches these files; it no longer makes a new trusted setup (`npm run circuit:new-setup` does).
 
 ### SDK
@@ -44,6 +44,14 @@ Compared with the SDK code written after the paper, which was never published:
   - `submit` takes the member's proof, checks the sponsorship and the proof, pre-verifies the proof, sends the operation and returns its receipt.
 
   `handle` serves both, and the registered leaves, as JSON for an HTTP server. `OperatorClient` also registers members, maintains the Runner's allowlist, manages the funds of the paymaster and the Runner, and hands the operator's role to another key.
+- The member module (`identity-privacy-sdk/member`) is new. `MemberClient` runs on the member's device with the member's secret. It calls and deploys contracts through the Runner, creates and updates the member's UserData, and signs as the member's MyAccount (ERC-1271). For an operation through the Runner, it:
+  - asks the operator to prepare it;
+  - checks that the operation makes the requested call;
+  - proves membership for the operation's hash;
+  - asks the operator to submit it.
+
+  `httpOperator` reaches the operator's server over HTTP. The package carries the UserData bytecode for `createUserData`.
+- The `ContractDeployed` event of the Runner and MyAccount ABIs names its argument `newContract`, as the contracts do.
 - `fromRpcUserOp` reads an operation from the v0.7 RPC fields. The contracts module exports the Amoy deployment record as `AMOY_DEPLOYMENT`. The ABIs include the RunnerFactory and the EntryPoint's `UserOperationEvent` and `UserOperationRevertReason`.
 - The package ships the circuit files of the Amoy deployment, so proofs work without configuration (`ZKPClient` defaults to them in Node.js).
 - TypeScript declarations for every entry point, including `identity-privacy-sdk/deploy`. ES modules can import the package.

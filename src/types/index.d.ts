@@ -1,13 +1,14 @@
 /**
  * Type definitions for identity-privacy-sdk
  *
- * The package root exports each module as a namespace (deploy, operator, secret, identity, userOp,
- * zkp, contracts, utils) and a few functions for convenience. Each module is also an entry point of its
+ * The package root exports each module as a namespace (deploy, operator, member, secret, identity,
+ * userOp, zkp, contracts, utils) and a few functions for convenience. Each module is also an entry point of its
  * own, e.g. identity-privacy-sdk/zkp, typed in the file of the same name next to this one.
  */
 
 import * as deploy from './deploy';
 import * as operator from './operator';
+import * as member from './member';
 import * as secret from './secret';
 import * as identity from './identity';
 import * as userOp from './userOp';
@@ -15,7 +16,7 @@ import * as zkp from './zkp';
 import * as contracts from './contracts';
 import * as utils from './utils';
 
-export { deploy, operator, secret, identity, userOp, zkp, contracts, utils };
+export { deploy, operator, member, secret, identity, userOp, zkp, contracts, utils };
 
 // ============ Convenience re-exports ============
 
@@ -75,6 +76,17 @@ export type {
 } from './operator';
 
 export type {
+  MemberClient,
+  MemberClientConfig,
+  OperatorTransport,
+  DeployResult,
+  UserDataOptions,
+  SignAsAccountOptions,
+  AccountSignature,
+  FetchLike,
+} from './member';
+
+export type {
   ContractArtifact,
   ArtifactLoader,
   DeploymentRecord,
@@ -116,6 +128,7 @@ export interface ContractConfig {
 declare const sdk: {
   deploy: typeof deploy;
   operator: typeof operator;
+  member: typeof member;
   secret: typeof secret;
   identity: typeof identity;
   userOp: typeof userOp;

@@ -91,7 +91,8 @@ const wouldFail = (error) => isRevert(error) || /^Bundler error in eth_estimateU
  *
  * Codes: INVALID_REQUEST, NOT_ALLOWED (not an allowed Runner call), WOULD_FAIL (the call reverts),
  * OVER_LIMIT (the sponsorship policy), NOT_SPONSORED (not prepared by this operator, or changed
- * since), EXPIRED, INVALID_PROOF, EXECUTION_FAILED.
+ * since), EXPIRED, INVALID_PROOF, EXECUTION_FAILED. A member (the member module) also gets
+ * INTERNAL, when the operator answered 500.
  */
 class OperatorError extends Error {
   constructor(code, message, data) {
@@ -102,7 +103,8 @@ class OperatorError extends Error {
   }
 
   get status() {
-    return this.code === 'EXECUTION_FAILED' ? 422 : 400;
+    if (this.code === 'EXECUTION_FAILED') return 422;
+    return this.code === 'INTERNAL' ? 500 : 400;
   }
 }
 

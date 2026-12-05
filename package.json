@@ -41,6 +41,10 @@
       "types": "./src/types/operator.d.ts",
       "default": "./src/operator.js"
     },
+    "./member": {
+      "types": "./src/types/member.d.ts",
+      "default": "./src/member.js"
+    },
     "./package.json": "./package.json"
   },
   "typesVersions": {
@@ -68,6 +72,9 @@
       ],
       "operator": [
         "src/types/operator.d.ts"
+      ],
+      "member": [
+        "src/types/member.d.ts"
       ]
     }
   },
@@ -102,7 +109,7 @@
   "scripts": {
     "prepare": "node scripts/circuits.js build",
     "test": "npx hardhat test",
-    "test:sdk": "npm run test:utils && npm run test:secret && npm run test:identity && npm run test:userOp && npm run test:zkp && npm run test:contracts && npm run test:operator",
+    "test:sdk": "npm run test:utils && npm run test:secret && npm run test:identity && npm run test:userOp && npm run test:zkp && npm run test:contracts && npm run test:operator && npm run test:member",
     "test:zkp": "npx hardhat test test/sdk/zkp.test.js",
     "test:utils": "npx hardhat test test/sdk/utils.test.js",
     "test:secret": "npx hardhat test test/sdk/secret.test.js",
@@ -110,9 +117,11 @@
     "test:userOp": "npx hardhat test test/sdk/userOp.test.js test/sdk/userOpClient.test.js",
     "test:contracts": "npx hardhat test test/sdk/contracts.test.js",
     "test:operator": "npx hardhat test test/sdk/operator.test.js",
+    "test:member": "npx hardhat test test/sdk/member.test.js",
     "build": "node scripts/circuits.js build",
     "build:circuit": "node scripts/circuits.js build",
     "circuit:new-setup": "node scripts/circuits.js new-setup",
+    "sdk:artifacts": "node scripts/sdkArtifacts.js",
     "build:circuit:setup:plonk": "node scripts/trust-setup-plonk.js",
     "build:circuit:export:solidityverifier:register:plonk": "npx snarkjs zkey export solidityverifier build/circuits/register_final.zkey contracts/RegisterPlonkVerifier.sol",
     "build:circuit:export:solidityverifier:commitment:plonk": "npx snarkjs zkey export solidityverifier build/circuits/commitment_final.zkey contracts/CommitmentPlonkVerifier.sol",

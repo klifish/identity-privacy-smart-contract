@@ -227,7 +227,7 @@ const ABIs = {
     'function signatureMessage(bytes32 hash) external view returns (uint256)',
     'function GetCommitment() external view returns (uint256)',
     'function GetCountId() external view returns (uint256)',
-    'event ContractDeployed(address indexed contractAddress)',
+    'event ContractDeployed(address indexed newContract)',
   ],
 
   MerkleRegistry: [
@@ -251,7 +251,7 @@ const ABIs = {
     'function isAllowedCall(address dest, uint256 value) external view returns (bool)',
     'function allowedTargets(address target) external view returns (bool)',
     'function allowedCodehashes(bytes32 codehash) external view returns (bool)',
-    'event ContractDeployed(address indexed contractAddress)',
+    'event ContractDeployed(address indexed newContract)',
   ],
 
   // Owns the Runners; its admin is the operator
