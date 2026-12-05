@@ -72,7 +72,7 @@ async function main() {
 main().catch(console.error);
 ```
 
-[SDK.md](SDK.md) documents the SDK: member secrets, the modules, sending a UserOperation through the Runner, and deploying the whole system.
+[SDK.md](SDK.md) documents the SDK: member secrets, the modules, sending a UserOperation through the Runner, the operator's server, and deploying the whole system.
 
 ## Security
 
@@ -80,7 +80,7 @@ This is a research prototype. It has not been audited; use it on testnets only.
 
 - **The operator is trusted.** It decides who becomes a member, which operations its paymaster sponsors and which contracts the Runner may call, and it can withdraw the Runner's funds.
 - **Anonymity depends on the number of members.** A membership proof shows that the sender is one of the registered members, so with few members it hides little.
-- **The proof of a Runner operation is checked in a separate transaction** (`preVerifySignature`), and the sender of that transaction is visible on chain. Do not send it from an address linked to the member.
+- **The proof of a Runner operation is checked in a separate transaction** (`preVerifySignature`), and the sender of that transaction is visible on chain. Do not send it from an address linked to the member: `OperatorClient` sends it from the operator's address.
 - **Trusted setup.** The Groth16 setups of both circuits were made on one machine, with two contributions. Whoever knows their random values can forge proofs. A production deployment needs a setup made by several parties.
 
 ## License

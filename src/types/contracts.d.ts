@@ -63,10 +63,14 @@ export declare const ABIs: {
   MyAccount: string[];
   MerkleRegistry: string[];
   Runner: string[];
+  RunnerFactory: string[];
   VerifyingPaymaster: string[];
   UserData: string[];
   EntryPoint: string[];
 };
+
+/** The record of the current Polygon Amoy deployment (deployments/amoy.json) */
+export declare const AMOY_DEPLOYMENT: DeploymentRecord;
 
 /** The current Polygon Amoy deployment (deployments/amoy.json); `entryPoint` is the v0.7 EntryPoint */
 export declare const POLYGON_AMOY_ADDRESSES: {

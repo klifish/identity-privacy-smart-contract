@@ -37,6 +37,10 @@
       "types": "./src/types/deploy.d.ts",
       "default": "./src/deploy.js"
     },
+    "./operator": {
+      "types": "./src/types/operator.d.ts",
+      "default": "./src/operator.js"
+    },
     "./package.json": "./package.json"
   },
   "typesVersions": {
@@ -61,6 +65,9 @@
       ],
       "deploy": [
         "src/types/deploy.d.ts"
+      ],
+      "operator": [
+        "src/types/operator.d.ts"
       ]
     }
   },
@@ -95,13 +102,14 @@
   "scripts": {
     "prepare": "node scripts/circuits.js build",
     "test": "npx hardhat test",
-    "test:sdk": "npm run test:utils && npm run test:secret && npm run test:identity && npm run test:userOp && npm run test:zkp && npm run test:contracts",
+    "test:sdk": "npm run test:utils && npm run test:secret && npm run test:identity && npm run test:userOp && npm run test:zkp && npm run test:contracts && npm run test:operator",
     "test:zkp": "npx hardhat test test/sdk/zkp.test.js",
     "test:utils": "npx hardhat test test/sdk/utils.test.js",
     "test:secret": "npx hardhat test test/sdk/secret.test.js",
     "test:identity": "npx hardhat test test/sdk/identity.test.js",
     "test:userOp": "npx hardhat test test/sdk/userOp.test.js test/sdk/userOpClient.test.js",
     "test:contracts": "npx hardhat test test/sdk/contracts.test.js",
+    "test:operator": "npx hardhat test test/sdk/operator.test.js",
     "build": "node scripts/circuits.js build",
     "build:circuit": "node scripts/circuits.js build",
     "circuit:new-setup": "node scripts/circuits.js new-setup",

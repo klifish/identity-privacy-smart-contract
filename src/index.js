@@ -14,6 +14,7 @@ const zkp = require('./zkp');
 const contracts = require('./contracts');
 const utils = require('./utils');
 const deploy = require('./deploy');
+const operator = require('./operator');
 
 // Shorthand properties below, so that Node.js finds every name for `import { ... }` from an ES module
 const { generateSecret } = secret;
@@ -24,6 +25,9 @@ const { getUserOpHash, packUserOp } = userOp;
 module.exports = {
   // Deployment of the whole system (operator side)
   deploy,
+
+  // The operator's server: sponsoring, pre-verifying and submitting members' operations
+  operator,
 
   // Member secrets and the values derived from them
   secret,

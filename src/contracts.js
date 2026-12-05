@@ -235,12 +235,14 @@ const ABIs = {
     'function isKnownRoot(uint256 root) external view returns (bool)',
     'function getLastRoot() external view returns (uint256)',
     'function owner() external view returns (address)',
+    'function transferOwnership(address newOwner) external',
     'event UserRegistered(uint256 leaf, uint32 index)',
     'error OwnableUnauthorizedAccount(address account)', // registerUser is owner-only
   ],
 
   Runner: [
     'function execute(address dest, uint256 value, bytes calldata func) external',
+    'function owner() external view returns (address)',
     'function getNonce() external view returns (uint256)',
     'function preVerifySignature(bytes calldata signature, bytes32 userOpHash) external',
     'function verifyProof(bytes calldata signature, bytes32 userOpHash) external view returns (bool)',
@@ -252,10 +254,24 @@ const ABIs = {
     'event ContractDeployed(address indexed contractAddress)',
   ],
 
+  // Owns the Runners; its admin is the operator
+  RunnerFactory: [
+    'function admin() external view returns (address)',
+    'function setAdmin(address newAdmin) external',
+    'function allowRunnerTarget(address runnerAddress, address target, bool allowed) external',
+    'function allowRunnerCodehash(address runnerAddress, bytes32 codehash, bool allowed) external',
+    'function withdrawFromRunner(address runnerAddress, uint256 amount) external',
+    'function withdrawDepositFromRunner(address runnerAddress, uint256 amount) external',
+  ],
+
   VerifyingPaymaster: [
     'function getHash(tuple(address sender, uint256 nonce, bytes initCode, bytes callData, bytes32 accountGasLimits, uint256 preVerificationGas, bytes32 gasFees, bytes paymasterAndData, bytes signature) userOp, uint48 validUntil, uint48 validAfter) external view returns (bytes32)',
+    'function verifyingSigner() external view returns (address)',
     'function deposit() external payable',
     'function getDeposit() external view returns (uint256)',
+    'function withdrawTo(address withdrawAddress, uint256 amount) external',
+    'function owner() external view returns (address)',
+    'function transferOwnership(address newOwner) external',
   ],
 
   UserData: [
@@ -270,6 +286,9 @@ const ABIs = {
     'function handleOps(tuple(address sender, uint256 nonce, bytes initCode, bytes callData, bytes32 accountGasLimits, uint256 preVerificationGas, bytes32 gasFees, bytes paymasterAndData, bytes signature)[] calldata ops, address payable beneficiary) external',
     'function getUserOpHash(tuple(address sender, uint256 nonce, bytes initCode, bytes callData, bytes32 accountGasLimits, uint256 preVerificationGas, bytes32 gasFees, bytes paymasterAndData, bytes signature) userOp) external view returns (bytes32)',
     'function getNonce(address sender, uint192 key) external view returns (uint256 nonce)',
+    'function balanceOf(address account) external view returns (uint256)',
+    'event UserOperationEvent(bytes32 indexed userOpHash, address indexed sender, address indexed paymaster, uint256 nonce, bool success, uint256 actualGasCost, uint256 actualGasUsed)',
+    'event UserOperationRevertReason(bytes32 indexed userOpHash, address indexed sender, uint256 nonce, bytes revertReason)',
   ],
 };
 
@@ -286,5 +305,6 @@ module.exports = {
   ContractAddresses,
   createContractAddresses,
   ABIs,
+  AMOY_DEPLOYMENT,
   POLYGON_AMOY_ADDRESSES,
 };

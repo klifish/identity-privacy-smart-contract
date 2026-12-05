@@ -47,7 +47,7 @@ import sdk from 'identity-privacy-sdk';
 import { ZKPClient } from 'identity-privacy-sdk/zkp';
 ```
 
-The modules are `secret`, `identity`, `userOp`, `zkp`, `contracts`, `utils` and `deploy`; each is also an entry point of its own. The package includes TypeScript declarations.
+The modules are `secret`, `identity`, `userOp`, `zkp`, `contracts`, `utils`, `deploy` and `operator`; each is also an entry point of its own. The package includes TypeScript declarations.
 
 ## Member secrets
 
@@ -119,7 +119,7 @@ const leaves = await identityClient.getRegisteredLeaves();
 const { serializedProof } = await identityClient.proveRegistration(secret, { message: messageFromHash(userOpHash) });
 ```
 
-The operator registers members by their leaf. A member who does not want to hand over the secret computes the leaf with `calculateLeaf(secret)` (from `identity-privacy-sdk/identity`) and passes only the leaf to the operator, which calls `registerUserWithLeaf(leaf)`.
+The operator registers members by their leaf. A member who does not want to hand over the secret computes the leaf with `calculateLeaf(secret)` (from `identity-privacy-sdk/identity`) and passes only the leaf to the operator, which calls `registerUserWithLeaf(leaf)` (or `registerMember(leaf)` of the operator module).
 
 ### 2. UserOp: EIP-4337 operations
 
@@ -161,6 +161,8 @@ const txHash = await userOpClient.waitForUserOperation(result.result);
 ```
 
 Without a `bundlerUrl`, `fillUserOp` takes the fees from the node and has it estimate the call; the other gas limits are defaults.
+
+`toRpcUserOp` gives the v0.7 RPC fields of an operation, with numbers as hex quantities, for JSON; `fromRpcUserOp` turns them back into an operation, with numbers as bigints.
 
 ### 3. ZKP: zero-knowledge proofs
 
@@ -281,7 +283,104 @@ const record = await deploySystem(operatorSigner, {
 });
 ```
 
-### 5. Utils: helpers
+### 5. Operator: the operator's server
+
+`OperatorClient` does the operator's work on the operator's server: it sponsors members' operations through the Runner, registers members, maintains the Runner's allowlist and manages the funds. Its signer must be the operator's key, the one that is the registry's owner, the RunnerFactory's admin and the paymaster's signer (see Deployment).
+
+```javascript
+const { ethers } = require('ethers');
+const { OperatorClient } = require('identity-privacy-sdk/operator');
+
+const provider = new ethers.JsonRpcProvider(process.env.API_URL);
+const operator = new OperatorClient({
+  signer: new ethers.Wallet(process.env.PRIVATE_KEY, provider),
+  bundlerUrl: process.env.API_URL, // Alchemy: the RPC URL. Without a bundler, submit calls handleOps itself (a local node)
+  // deployment: the deployment record, by default AMOY_DEPLOYMENT (deployments/amoy.json, from the contracts module)
+  // policy: { validFor: 600, maxGas: 5_000_000n, maxCost: ethers.parseEther('0.5') } (the defaults)
+});
+```
+
+A member's operation takes two requests to the operator. The proof is bound to the userOpHash, and the userOpHash covers the paymaster's signature, so the operator signs first and the member proves afterwards:
+
+1. **prepare** `{ sender, callData }`: the member names the call. `sender` is the Runner, and `callData` is `execute(dest, 0, data)`. The operator first refuses any call the Runner would refuse (see Send a UserOperation through the Runner). It then fills in the nonce (with a new random nonce key), the fees and the gas limits, checks the operation against its policy, and signs it for the paymaster. The signature field stays empty.
+2. The member checks that the operation makes the call it asked for: a proof authorizes whatever operation it is made for. The member then computes the userOpHash (`fromRpcUserOp`, then `getUserOpHash`) and makes a registration proof for `messageFromHash(userOpHash)` with the current leaves.
+3. **submit** `{ userOp, proof }`: the operator first checks that:
+   - it signed this operation as it is;
+   - the sponsorship has not expired;
+   - the call is still allowed;
+   - the proof is valid. This is checked with a call, so a bad proof costs no gas.
+
+   It then pre-verifies the proof (`preVerifySignature`), sends the operation to the bundler and waits for the receipt.
+
+The operator, not the member, sends `preVerifySignature` and the operation, for two reasons. The sender of `preVerifySignature` is public, so a member who sent it from an address of their own would show which operation is theirs. And the bundler URL carries the operator's API key.
+
+`handle` serves these requests as JSON, for any HTTP framework:
+
+```javascript
+// e.g. with Express
+app.post('/operator', express.json(), async (req, res) => {
+  const { status, body, cause } = await operator.handle(req.body);
+  if (cause) console.error(cause); // status 500: the body says only "Internal error"
+  res.status(status).json(body);
+});
+```
+
+| Request body | `result` |
+| --- | --- |
+| `{ "method": "prepare", "params": { "sender": "0x…", "callData": "0x…" } }` | the operation, as v0.7 RPC fields (`toRpcUserOp`) |
+| `{ "method": "submit", "params": { "userOp": {…}, "proof": "0x…" } }` | `{ userOpHash, preVerifyTransactionHash, transactionHash, success, actualGasCost, actualGasUsed, reason, logs }` |
+| `{ "method": "leaves" }` | the registered leaves, in the order of the tree |
+
+Numbers are hex quantities. `submit` takes the operation as `prepare` returned it. The answer is `{ "result": … }` with status 200, or `{ "error": { "code", "message", "data" } }` with:
+
+| code | status | Meaning |
+| --- | --- | --- |
+| `INVALID_REQUEST` | 400 | A field is missing or malformed |
+| `NOT_ALLOWED` | 400 | Not a call by this Runner, through `execute` with value 0, to an allowlisted contract |
+| `WOULD_FAIL` | 400 | The call reverts |
+| `OVER_LIMIT` | 400 | Beyond the policy |
+| `NOT_SPONSORED` | 400 | Not prepared by this operator, or changed since |
+| `EXPIRED` | 400 | The sponsorship has ended or ends within 30 seconds: prepare again |
+| `INVALID_PROOF` | 400 | The proof does not show membership for this operation. With "Invalid Merkle root", its root is not among the registry's last 30 roots: get the leaves again |
+| `EXECUTION_FAILED` | 422 | Included, but the execution failed. `data` is submit's result, with the revert data in `reason` |
+| `INTERNAL` | 500 | Any other error. Its text may contain the RPC or bundler URL with the API key, so the body leaves it out; `cause` has it |
+
+Called directly, `prepare` and `submit` throw an `OperatorError` for a refused request, with the same `code` and the HTTP `status`.
+
+**Policy and abuse.** The paymaster's deposit pays for every operation the operator signs, up to its gas limits times `maxFeePerGas`. `prepare` refuses an operation whose gas limits add up to more than `maxGas`, or whose cost could exceed `maxCost`. A sponsorship is valid for `validFor` seconds. Every `submit` also costs the operator a `preVerifySignature` transaction, paid from the operator's own balance. The operator cannot tell members apart; that is what the proofs are for. So it cannot limit what any one member does:
+
+- limit requests per source (IP address, application session) in front of `handle`;
+- keep the paymaster's deposit to what the operator is willing to spend.
+
+The proofs hide which member made an operation, but the server sees where each request comes from, and can link requests from one device.
+
+**Members.** `registerMember(leaf)` adds a member's leaf to the registry, unless it is there already. It returns `{ leaf, index, alreadyRegistered, transactionHash }`. The member computes the leaf with `calculateLeaf(secret)` and hands over only the leaf. `handle` does not register members: whom to admit is the operator's decision, so put registration behind the application's own authentication. `getLeaves()` reads the leaves from the registry's events since the record's `startBlock`.
+
+**The Runner's allowlist.**
+
+- `allowTarget(address)` allows one fixed contract.
+- `allowCodeOf(address)`, or `allowCodehash(hash)`, allows every contract with the same code, such as each member's UserData.
+- To disallow, pass `false` as the second argument.
+- `isAllowedCall(dest)` tells whether a call is allowed.
+
+Never allow a proxy's code hash: all proxies of a kind have the same code. The hash of the Runner's proxy would allow every Runner and every MyAccount, so `allowCodehash` refuses it.
+
+**Funds.** Amounts are in wei.
+
+- The paymaster's EntryPoint deposit: `getPaymasterDeposit()`, `depositToPaymaster(amount)` and `withdrawPaymasterDeposit(amount, to)` (`to` defaults to the operator).
+- The Runner never pays gas, so it should hold nothing. `withdrawFromRunner(amount)` recovers ETH sent to it, and `withdrawRunnerDeposit(amount)` its EntryPoint deposit; both go to the RunnerFactory's admin.
+
+**Handing over the role.** `transferAdmin(newAdmin)` transfers to another key:
+
+- the registry;
+- the RunnerFactory's admin role;
+- the paymaster's ownership, with its deposit.
+
+If a step fails, the error says which steps were done. The paymaster's signer cannot change: it is fixed when the paymaster is deployed. To sponsor operations with the new key, deploy a new paymaster. Until the old paymaster's deposit is withdrawn, the old key can still sign for it.
+
+An `OperatorClient` sends its transactions one at a time, each after the previous one is mined, so requests it handles at the same time never get the same nonce. Two clients or processes with the same key could, so run one `OperatorClient` per key.
+
+### 6. Utils: helpers
 
 ```javascript
 const {
@@ -349,6 +448,8 @@ The Runner is an account shared by all registered members. It does only the foll
 A contract called through the Runner sees the Runner as `msg.sender` for every member, so authorization that tells users apart must use proofs (as UserData does), not `msg.sender`.
 
 The order matters. The paymaster's signature covers the gas limits and fees, so the operator signs after `fillUserOp`. The proof is bound to the userOpHash, which covers the paymaster data, so it is generated last. The userOpHash does not cover the `signature` field, so there is no circular dependency. Leave that field empty: validation only checks the pre-verification record, and a longer field than at the gas estimate would need more preVerificationGas.
+
+The example shows every step in one place. In an application, the operator's server does steps 2, 3, 5 and 6 with `OperatorClient` (see 5. Operator), and the member does steps 1 and 4.
 
 ```javascript
 const sdk = require('identity-privacy-sdk');
@@ -461,6 +562,7 @@ npm run test:identity    # identity module
 npm run test:userOp      # UserOperation module
 npm run test:zkp         # proof generation and verification
 npm run test:contracts   # contracts module
+npm run test:operator    # operator module
 ```
 
 ### Test layout
@@ -474,7 +576,9 @@ test/
 │   ├── userOp.test.js       # UserOp (packUserOp, toRpcUserOp, getUserOpHash, etc.)
 │   ├── userOpClient.test.js # UserOpClient through a local stand-in bundler that runs handleOps
 │   ├── zkp.test.js          # proofs (registration, commitment, message required)
-│   └── contracts.test.js    # contracts module (ContractAddresses, ABIs)
+│   ├── contracts.test.js    # contracts module (ContractAddresses, ABIs)
+│   ├── operator.test.js     # OperatorClient: prepare, submit, the JSON interface, the operator's management
+│   └── bundlerStub.js       # the stand-in bundler of userOpClient.test.js and operator.test.js
 ├── simulation/UserData.js   # the UserData contract
 ├── testutils.js             # helpers shared by the contract tests
 └── *.js                     # contract tests: Runner, MyAccount, registry, VerifyingPaymaster, whole deployment, etc.
@@ -485,9 +589,14 @@ test/
 - **Utils**: bit operations, Pedersen hashes, address conversion, etc.
 - **Secret**: the secret's format; the derived values are fixed by test vectors and the documented formula, are distinct, and stay below 2^248; the ZKP functions refuse the secret itself. The linking attack described in Member secrets links values made the earlier way and finds nothing between derived values
 - **Identity**: the member's leaf; the client creates accounts, registers members and proves membership against the contracts, and an account it creates accepts a proof made with the derived value
-- **UserOp**: UserOperation packing, hashing, encoding, the v0.7 RPC fields; the client fills, sends and follows a sponsored Runner operation through a stand-in bundler, and reports failed executions and bundler errors
+- **UserOp**: UserOperation packing, hashing, encoding, the v0.7 RPC fields in both directions; the client fills, sends and follows a sponsored Runner operation through a stand-in bundler, and reports failed executions and bundler errors
 - **ZKP**: proofs are generated and verified locally; with a different message they fail verification; the commitment a proof shows is `computeCommitment(value)` for values across the field
 - **Contracts**: address management; the ABIs are present and well-formed
+- **Operator**: against the deployed contracts:
+  - `prepare`: the operator signs the same hash as the paymaster's `getHash`. It refuses calls the Runner would refuse, calls that revert, and operations beyond its policy.
+  - `submit`: the operator sends through the stand-in bundler (and sends again after AA24) or calls handleOps itself, and reports failed executions. It refuses operations it did not sign, changed or expired operations, invalid proofs, and calls taken off the allowlist.
+  - `handle` answers with the documented status codes.
+  - Registration, the allowlist, the funds and the handover of the role.
 
 ## API reference
 

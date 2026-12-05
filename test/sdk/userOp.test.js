@@ -10,6 +10,7 @@ const {
   packPaymasterData,
   packUserOp,
   toRpcUserOp,
+  fromRpcUserOp,
   encodeUserOp,
   getUserOpHash,
   getCallData,
@@ -213,6 +214,49 @@ describe('UserOp Module', function () {
       for (const key of ['factory', 'factoryData', 'paymaster', 'paymasterVerificationGasLimit', 'paymasterPostOpGasLimit', 'paymasterData']) {
         assert.strictEqual(key in rpc, false, key);
       }
+    });
+  });
+
+  describe('fromRpcUserOp', function () {
+    const op = () => ({
+      sender: ethers.getAddress(testAddress),
+      nonce: 7n,
+      callData: '0x1234',
+      callGasLimit: 100_000n,
+      verificationGasLimit: 100_000n,
+      preVerificationGas: 50_000n,
+      maxFeePerGas: 2_000_000_000n,
+      maxPriorityFeePerGas: 1_000_000_000n,
+      paymaster: ethers.getAddress(testPaymaster),
+      paymasterVerificationGasLimit: 120_000n,
+      paymasterPostOpGasLimit: 0n,
+      paymasterData: '0xabcd',
+      signature: '0x',
+    });
+
+    it('should undo toRpcUserOp, through JSON', function () {
+      const back = fromRpcUserOp(JSON.parse(JSON.stringify(toRpcUserOp(op()))));
+
+      assert.deepStrictEqual(back, op());
+      assert.strictEqual(getUserOpHash(back, entryPointAddress, chainId), getUserOpHash(op(), entryPointAddress, chainId));
+    });
+
+    it('should keep the factory and factoryData, which give the same hash as the initCode', function () {
+      const withInitCode = { ...op(), initCode: ethers.concat([testPaymaster, '0xabcdef']) };
+
+      const back = fromRpcUserOp(toRpcUserOp(withInitCode));
+
+      assert.strictEqual(back.factory, ethers.getAddress(testPaymaster));
+      assert.strictEqual(back.factoryData, '0xabcdef');
+      assert.strictEqual(getUserOpHash(back, entryPointAddress, chainId), getUserOpHash(withInitCode, entryPointAddress, chainId));
+    });
+
+    it('should refuse fields of the wrong form', function () {
+      const rpc = toRpcUserOp(op());
+      for (const [key, value] of [['sender', '0x1234'], ['nonce', 7], ['nonce', '0x07'], ['callGasLimit', '100000'], ['callData', '0x123'], ['paymasterData', 'abcd']]) {
+        assert.throws(() => fromRpcUserOp({ ...rpc, [key]: value }), TypeError, `${key}: ${value}`);
+      }
+      assert.throws(() => fromRpcUserOp(null), TypeError);
     });
   });
 

@@ -39,6 +39,12 @@ Compared with the SDK code written after the paper, which was never published:
 - `IdentityClient` accepts a `signer`; `UserOpClient` accepts a `provider`.
 - `UserOpClient` works with ERC-4337 v0.7 bundlers. It sends the v0.7 RPC fields (`toRpcUserOp`) and takes fees and gas limits from the node and the bundler; `DUMMY_SIGNATURE` stands in for the paymaster's signature during gas estimation. `randomNonceKey()` gives each operation of the shared Runner its own nonce key. `waitForUserOperation` throws when the execution failed; `getUserOperationReceipt` is new.
 - The VerifyingPaymaster ABI lists the fields of `getHash` in the contract's order. Before, every call through it reverted.
+- The operator module (`identity-privacy-sdk/operator`) is new. Its `OperatorClient` sponsors a member's Runner operation in two requests:
+  - `prepare` checks the call against the Runner's rules and a sponsorship policy, fills in the operation and signs it for the paymaster;
+  - `submit` takes the member's proof, checks the sponsorship and the proof, pre-verifies the proof, sends the operation and returns its receipt.
+
+  `handle` serves both, and the registered leaves, as JSON for an HTTP server. `OperatorClient` also registers members, maintains the Runner's allowlist, manages the funds of the paymaster and the Runner, and hands the operator's role to another key.
+- `fromRpcUserOp` reads an operation from the v0.7 RPC fields. The contracts module exports the Amoy deployment record as `AMOY_DEPLOYMENT`. The ABIs include the RunnerFactory and the EntryPoint's `UserOperationEvent` and `UserOperationRevertReason`.
 - The package ships the circuit files of the Amoy deployment, so proofs work without configuration (`ZKPClient` defaults to them in Node.js).
 - TypeScript declarations for every entry point, including `identity-privacy-sdk/deploy`. ES modules can import the package.
 - Licensed under MIT (`package.json` said ISC). `ethers` is a peer dependency; unused dependencies are removed.

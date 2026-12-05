@@ -130,6 +130,54 @@ function toRpcUserOp(userOp) {
   return rpc;
 }
 
+const RPC_QUANTITY = /^0x(0|[1-9a-fA-F][0-9a-fA-F]*)$/;
+
+/**
+ * The inverse of toRpcUserOp: numbers as bigints, addresses checksummed. Fields that are not set
+ * stay unset. Throws a TypeError for a field of the wrong form, so that a server can refuse a
+ * malformed request.
+ * @param {Object} rpc - UserOperation in the v0.7 RPC form (e.g. parsed from JSON)
+ * @returns {Object} - UserOperation (unpacked fields)
+ */
+function fromRpcUserOp(rpc) {
+  if (rpc === null || typeof rpc !== 'object') throw new TypeError('UserOperation: expected an object');
+  const address = (key) => {
+    if (typeof rpc[key] !== 'string' || !ethers.isAddress(rpc[key])) throw new TypeError(`UserOperation.${key} must be an address`);
+    return ethers.getAddress(rpc[key]);
+  };
+  const data = (key) => {
+    const value = rpc[key] ?? '0x';
+    if (typeof value !== 'string' || !ethers.isHexString(value) || value.length % 2 !== 0) {
+      throw new TypeError(`UserOperation.${key} must be hex data`);
+    }
+    return value.toLowerCase();
+  };
+  const quantity = (key) => {
+    if (typeof rpc[key] !== 'string' || !RPC_QUANTITY.test(rpc[key])) throw new TypeError(`UserOperation.${key} must be a hex quantity`);
+    return BigInt(rpc[key]);
+  };
+
+  const userOp = { sender: address('sender') };
+  if (rpc.nonce != null) userOp.nonce = quantity('nonce');
+  if (rpc.factory != null) {
+    userOp.factory = address('factory');
+    userOp.factoryData = data('factoryData');
+  }
+  userOp.callData = data('callData');
+  for (const key of ['callGasLimit', 'verificationGasLimit', 'preVerificationGas', 'maxFeePerGas', 'maxPriorityFeePerGas']) {
+    if (rpc[key] != null) userOp[key] = quantity(key);
+  }
+  if (rpc.paymaster != null) {
+    userOp.paymaster = address('paymaster');
+    for (const key of ['paymasterVerificationGasLimit', 'paymasterPostOpGasLimit']) {
+      if (rpc[key] != null) userOp[key] = quantity(key);
+    }
+    userOp.paymasterData = data('paymasterData');
+  }
+  userOp.signature = data('signature');
+  return userOp;
+}
+
 /**
  * Pack UserOperation into EIP-4337 v0.7 format
  * @param {Object} userOp - UserOperation object
@@ -521,6 +569,7 @@ module.exports = {
   packPaymasterData,
   packUserOp,
   toRpcUserOp,
+  fromRpcUserOp,
   encodeUserOp,
   getUserOpHash,
   getCallData,

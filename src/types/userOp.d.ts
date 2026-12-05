@@ -152,6 +152,12 @@ export declare function packUserOp(userOp: UserOperation): PackedUserOperation;
 export declare function toRpcUserOp(userOp: Partial<UserOperation>): Record<string, string>;
 
 /**
+ * The inverse of toRpcUserOp: numbers as bigints, addresses checksummed; fields that are not set
+ * stay unset. Throws a TypeError for a field of the wrong form.
+ */
+export declare function fromRpcUserOp(rpc: Record<string, unknown>): UserOperation;
+
+/**
  * ABI encoding of the packed operation. With forSignature (the default) it is the encoding whose
  * keccak256 getUserOpHash hashes again with the EntryPoint and chain id: initCode, callData and
  * paymasterAndData as their keccak256, no signature. Otherwise every field as it is, the
